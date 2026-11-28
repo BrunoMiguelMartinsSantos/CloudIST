@@ -12,17 +12,25 @@
 #include <sys/stat.h>
 #include <string.h>
 #include <stdbool.h>
+#include "common.h"
 
 // Informação partilhada pelas worker threads.
-typedef struct {
+/*typedef struct {
     DataCenter *dc;
-    struct dirent **conf_files;
-    int conf_count;
-    const char *input_dir; // diretoria onde estão os .conf
-    int next_file;
-    pthread_mutex_t work_mutex; // protege next_file para dois workers não pegarem no mesmo ficheiro
-    int error;
-} WorkerArgs;
+
+    ConnectRequest request;  // Único lugar para deixar um pedido.
+    bool has_request;        // Existe um pedido no buffer?
+    size_t occupied;         // Clientes admitidos cuja sessão ainda não acabou.
+    bool closed;             // A anfitriã terminou de receber pedidos.
+
+    pthread_mutex_t mutex;
+    pthread_cond_t can_consume;
+    pthread_cond_t can_produce;
+} RequestBuffer;
+*/
+
+
+
 
 /*
 // Cada worker vai buscar um ficheiro .conf ainda não processado e executa os seus comandos.
