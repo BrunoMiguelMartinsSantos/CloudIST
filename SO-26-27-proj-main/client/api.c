@@ -78,11 +78,11 @@ int cloudIst_connect(char const* req_pipe_path, char const* resp_pipe_path, char
     }
     // O CONNECT envia o ID do cliente e os dois caminhos em campos de tamanho fixo.
     // O strncpy preenche com zeros o espaço que sobra em cada caminho.
-    ConnectRequest request;
+    ConnectRequest request = {0};
     request.opcode = CONNECT;
     request.client_id = client_id;
-    strncpy(request.request_path, req_pipe_path, sizeof request.request_path);
-    strncpy(request.response_path, resp_pipe_path, sizeof request.response_path);
+    strcpy(request.request_path, req_pipe_path);
+    strcpy(request.response_path, resp_pipe_path);
 
     int reg_fd = open(server_pipe_path, O_WRONLY);
     if (reg_fd == -1) {
@@ -92,7 +92,7 @@ int cloudIst_connect(char const* req_pipe_path, char const* resp_pipe_path, char
         return 1;
     }
 
-    int sent = write_all(reg_fd, &request, sizeof request);
+    int sent = write_all(reg_fd, &request, sizeof(ConnectRequest));
     close(reg_fd);
 
     if (sent != 1) {
@@ -120,7 +120,7 @@ int cloudIst_connect(char const* req_pipe_path, char const* resp_pipe_path, char
     }
 
     ConnectResponse response;
-    if (read_all(response_fd, &response, sizeof response) != 1 ||
+    if (read_all(response_fd, &response, sizeof(ConnectResponse)) != 1 ||
         response.result != 0) {
         close(request_fd);
         close(response_fd);
@@ -162,11 +162,11 @@ int cloudIst_disconnect(void){
 // O servidor devolve um byte pelo FIFO de respostas: 0 indica sucesso.
 int cloudIst_define(VMType vm_type) {
     char opcode = (char) DEFINE;
-    VMType pedido;
+    VMType pedido = {0};
 
-    strncpy(pedido.id, vm_type.id, sizeof pedido.id);
-    strncpy(pedido.input_folder, vm_type.input_folder, sizeof pedido.input_folder);
-    strncpy(pedido.exec_path, vm_type.exec_path, sizeof pedido.exec_path);
+    strcpy(pedido.id, vm_type.id);
+    strcpy(pedido.input_folder, vm_type.input_folder);
+    strcpy(pedido.exec_path, vm_type.exec_path);
     pedido.required = vm_type.required;
 
     if (write_all(request_fd, &opcode, sizeof (char)) != 1 || write_all(request_fd, &pedido, sizeof (VMType)) != 1) {
@@ -186,10 +186,10 @@ int cloudIst_reserve(Reservation reservation) {
     char opcode = (char) RESERVE;
     ReserveRequest pedido = {0};
 
-    strncpy(pedido.reservation_id,reservation.id, sizeof(pedido.reservation_id));
+    strcpy(pedido.reservation_id,reservation.id);
     pedido.items_count=reservation.items_count;
 
-    if (write_all(request_fd, &opcode, sizeof (char)) != 1 || write_all(request_fd, &pedido, sizeof (pedido)) != 1) {
+    if (write_all(request_fd, &opcode, sizeof (char)) != 1 || write_all(request_fd, &pedido, sizeof (ReserveRequest)) != 1) {
         return 1;
     }
     // Envia um item de cada vez, pela ordem em que aparece na reserva.
@@ -205,7 +205,7 @@ int cloudIst_reserve(Reservation reservation) {
     }
     // Depois de enviar todos os itens, espera pela resposta do servidor.
     char result;
-    if (read_all(response_fd, &result, sizeof result) != 1 || result != 0) {
+    if (read_all(response_fd, &result, sizeof (char)) != 1 || result != 0) {
         return 1;
     }
     return 0;
@@ -217,9 +217,9 @@ int cloudIst_run(char *reservation_id) {
     char result;
     // O protocolo pede um campo de 40 bytes, preenchido com zeros.
     strcpy(id, reservation_id);
-    if (write_all(request_fd, &opcode, sizeof(opcode)) != 1 ||
-        write_all(request_fd, id, sizeof(id)) != 1 ||
-        read_all(response_fd, &result, sizeof(result)) != 1) {
+    if (write_all(request_fd, &opcode, sizeof(char)) != 1 ||
+        write_all(request_fd, id, sizeof(char) * MAX_STRING_SIZE) != 1 ||
+        read_all(response_fd, &result, sizeof(char)) != 1) {
         return 1;
     }
     return result != 0;
@@ -230,15 +230,15 @@ int cloudIst_list_vms() {
     char opcode = LIST;
     ListResponse response;
 
-    if (write_all(request_fd, &opcode, sizeof(opcode)) != 1 ||
-        read_all(response_fd, &response, sizeof(response)) != 1 ||
+    if (write_all(request_fd, &opcode, sizeof(char)) != 1 ||
+        read_all(response_fd, &response, sizeof(ListResponse)) != 1 ||
         response.result != 0) {
         return 1;
     }
 
     for (size_t i = 0; i < response.num_vms; i++) {
         ListResponseItem item;
-        if (read_all(response_fd, &item, sizeof(item)) != 1) return 1;
+        if (read_all(response_fd, &item, sizeof(ListResponseItem)) != 1) return 1;
         print_vm(item.vm_id, item.vm_type_id, item.server_id, item.vm_state);
     }
     //TODO: dont forget to print output to stdout using the format from function print_vm()
