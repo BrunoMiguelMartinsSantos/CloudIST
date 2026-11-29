@@ -13,9 +13,10 @@
 #include <string.h>
 #include <stdbool.h>
 #include "common.h"
+#include <signal.h>
 
 // Informação partilhada pelas worker threads.
-/*typedef struct {
+typedef struct {
     DataCenter *dc;
 
     ConnectRequest request;  // Único lugar para deixar um pedido.
@@ -27,10 +28,51 @@
     pthread_cond_t can_consume;
     pthread_cond_t can_produce;
 } RequestBuffer;
-*/
 
 
+int init_request_buffer(RequestBuffer *buffer) {
+	if (pthread_mutex_init(&buffer->mutex, NULL) != 0)	return 1;
 
+    if (pthread_cond_init(&buffer->can_consume, NULL) != 0) {
+        pthread_mutex_destroy(&buffer->mutex);
+        return 1;
+    }
+
+    if (pthread_cond_init(&buffer->can_produce, NULL) != 0) {
+        pthread_cond_destroy(&buffer->can_consume);
+        pthread_mutex_destroy(&buffer->mutex);
+        return 1;
+    }
+
+    return 0;
+}
+
+
+void process_client(DataCenter *dc, const ConnectRequest *request) {
+	int request_fd = open(request->request_path, O_RDONLY);
+	if (request_fd == -1) {
+		perror(request->request_path);
+		return;
+	}
+	int response_fd = open(request->response_path, O_WRONLY);
+	if (response_fd == -1) {
+		perror(request->response_path);
+		close(request_fd);
+		return;
+	}
+	// O cliente espera pela resposta ao CONNECT antes de enviar comandos.
+	ConnectResponse response = {0};
+	response.num_servers = dc->num_servers;
+    response.ram = dc->servers[0].total.ram;
+    response.disk = dc->servers[0].total.disk;
+    response.cpus = dc->servers[0].total.cpu;
+	bool end_client = write_all(response_fd, &response, sizeof(response)) != 1;
+	// Estes dados pertencem apenas à sessão que esta worker está a atender.
+	bool has_reserved = false;
+    char pending_reservation_id[MAX_STRING_SIZE] = {0};
+    char opcode;
+	
+}
 
 /*
 // Cada worker vai buscar um ficheiro .conf ainda não processado e executa os seus comandos.
