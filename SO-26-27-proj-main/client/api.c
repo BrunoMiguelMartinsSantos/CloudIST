@@ -55,8 +55,8 @@ int cloudIst_connect(char const* req_pipe_path, char const* resp_pipe_path, char
         perror("invalid path to new fifo");
         return 1;
     }
-
-    if (mkfifo(req_pipe_path, S_IRUSR | S_IWUSR | S_IRGRP) == -1) {
+    // é preciso S_IRGRP?
+    if (mkfifo(req_pipe_path, S_IRUSR | S_IWUSR) == -1) {
         if (errno == EEXIST) {
             fprintf(stderr,"Path (%s) to fifo already exists.", req_pipe_path);
         }
@@ -65,8 +65,8 @@ int cloudIst_connect(char const* req_pipe_path, char const* resp_pipe_path, char
         }
         return 1;
     }
-
-    if (mkfifo(resp_pipe_path, S_IRUSR | S_IWUSR | S_IWGRP) == -1) {
+    // é preciso S_IRGRP?
+    if (mkfifo(resp_pipe_path, S_IRUSR | S_IWUSR) == -1) {
         if (errno == EEXIST) {
             fprintf(stderr,"Path (%s) to fifo already exists.", req_pipe_path);
         }

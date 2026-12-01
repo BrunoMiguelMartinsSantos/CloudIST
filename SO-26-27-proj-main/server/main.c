@@ -19,8 +19,11 @@
 typedef struct {
     DataCenter *dc;
 
-    ConnectRequest request;  // Único lugar para deixar um pedido.
-    bool has_request;        // Existe um pedido no buffer?
+	ConnectRequest *requests;
+    size_t capacity; 		 // Número de lugares no buffer.
+	size_t insert_index; 	 // Posição onde a main coloca o próximo pedido.
+	size_t remove_index; 	 // Posição de onde a worker retira o próximo pedido.
+	size_t count;            // Pedidos que ainda estão na fila.
     size_t occupied;         // Clientes admitidos cuja sessão ainda não acabou.
     bool closed;             // A anfitriã terminou de receber pedidos.
 
@@ -30,7 +33,7 @@ typedef struct {
 } RequestBuffer;
 
 
-int init_request_buffer(RequestBuffer *buffer) {
+int init_request_buffer(RequestBuffer *buffer, size_t max_clients) {
 	if (pthread_mutex_init(&buffer->mutex, NULL) != 0)	return 1;
 
     if (pthread_cond_init(&buffer->can_consume, NULL) != 0) {
@@ -44,6 +47,15 @@ int init_request_buffer(RequestBuffer *buffer) {
         return 1;
     }
 
+	buffer->requests = malloc(max_clients * sizeof(*buffer->requests));
+	if (buffer->requests == NULL) {
+        pthread_cond_destroy(&buffer->can_produce);
+        pthread_cond_destroy(&buffer->can_consume);
+        pthread_mutex_destroy(&buffer->mutex);
+        return 1;
+    }
+
+    buffer->capacity = max_clients;
     return 0;
 }
 
@@ -71,193 +83,169 @@ void process_client(DataCenter *dc, const ConnectRequest *request) {
 	bool has_reserved = false;
     char pending_reservation_id[MAX_STRING_SIZE] = {0};
     char opcode;
-
 	while (read_all(request_fd, &opcode, sizeof(char)) == 1) {
-			switch (opcode) {
-				case DISCONNECT: {
+		char result = 1;	
+		switch (opcode) {
+			case DISCONNECT: {
+				end_client = true;
+                break;
+            }
+
+			case DEFINE: {
+				// O opcode já foi lido. Falta receber a definição da VM.
+				VMType vm_type;
+				if (read_all(request_fd, &vm_type, sizeof(VMType)) != 1) {
 					end_client = true;
                     break;
-                }
-
-				case DEFINE: {
-					// O opcode já foi lido. Falta receber a definição da VM.
-					VMType vm_type;
-					if (read_all(request_fd, &vm_type, sizeof(VMType)) != 1) {
-						
-                        break;
-					}
-
-					char result = 0;
-
-					pthread_rwlock_rdlock(&dc->state_lock);
-					pthread_mutex_lock(&dc->mutex);
-					if (datacenter_define_VM(&dc, &vm_type) != 0) {
-						result = 1;
-					}
-					pthread_mutex_unlock(&dc->mutex);
-					pthread_rwlock_unlock(&dc->state_lock);
-
-					// O cliente recebe 0 se a definição foi aceite e 1 se falhou.
-                    if (write_all(response_fd, &result, sizeof(char)) != 1) {
-					    break;
-					}
-					break;
-                }
-                case RESERVE: {
-                    ReserveRequest reserve;
-                    Reservation new_reservation = {0};
-                    if (read_all(request_fd, &reserve, sizeof(ReserveRequest)) != 1) {
-                        end_client = true;
-						break;
-                    }
-                    strcpy(new_reservation.id, reserve.reservation_id);
-                    new_reservation.items_count = reserve.items_count;
-
-                    for(size_t i = 0; i < reserve.items_count; i++){
-                        ReserveRequestItems item;
-						if (read_all(request_fd, &item, sizeof(ReserveRequestItems)) != 1) {
-						    end_client = true;
-							break;
-                        }
-                        strcpy(new_reservation.items[i].vm_type_id, item.vm_type_id);
-                        new_reservation.items[i].amount = item.amount;
-                        new_reservation.items[i].server_id = item.server_id;
-                    }
-					// Se faltou algum item, sai do case sem tentar criar a reserva.
-                    if (end_client) {
-						break;
-					}
-					// Uma sessão só pode obter uma reserva.
-					char result = 1;
-					if (pending_reservation_id[0] == '\0' && new_reservation.items_count > 0) {
-						pthread_rwlock_rdlock(&dc->state_lock);
-						result = (char) datacenter_reserve(&dc, &new_reservation);
-						if (result == 0) {
-							strcpy(pending_reservation_id, new_reservation.id);
-							// O LIST precisa de identificar quem reservou cada VM.
-							for (size_t i = 0; i < new_reservation.num_vms; i++) {
-								new_reservation.vms[i]->client_id = (int)request->client_id;
-							}
-						}
-						pthread_rwlock_unlock(&dc->state_lock);
-					}
-					// Envia o resultado pelo FIFO de respostas do cliente.
-					if (write_all(response_fd, &result, sizeof(result)) != 1) {
-						end_client = true;
-					}
-					break;
 				}
-            
-				case EXE: {
-					char id[MAX_STRING_SIZE];
-					char result;
-
-					if (read_all(request_fd, id, sizeof(id)) != 1) {
-						end_client = true;
-						break;
-					}
-
-					pthread_rwlock_rdlock(&dc->state_lock);
-					pthread_mutex_lock(&dc->mutex);
-					result = (char) datacenter_execute(&dc, id);
-					pthread_mutex_unlock(&dc->mutex);
-					pthread_rwlock_unlock(&dc->state_lock);
-
-					if (write_all(response_fd, &result, sizeof(result)) != 1) {
-						end_client = true;
-					}
-					break;
+				pthread_rwlock_rdlock(&dc->state_lock);
+				pthread_mutex_lock(&dc->mutex);
+				if (datacenter_define_VM(&dc, &vm_type) != 0) {
+					result = 1;
 				}
-
-				case 6: {
-					ListResponse lista = {0};
-
-					// Mantém a contagem e a lista consistentes enquanto a wait thread
-					// pode ter VMs terminadas para remover.
-					pthread_rwlock_wrlock(&dc->state_lock);
-
-					for (size_t i = 0; i < dc->num_servers; i++) {
-						lista.num_vms += dc->servers[i].num_hosted_vms;
-					}
-
-					if (write_all(response_fd, &lista, sizeof(lista)) != 1) {
-						end_client = true;
-					}
-
-					for (size_t i = 0; i < dc->num_servers && !end_client; i++) {
-						Server *server = &dc->servers[i];
-
-						for (size_t j = 0; j < server->num_hosted_vms; j++) {
-							VM *vm = server->hosted_vms[j];
-							ListResponseItem item = {0};
-
-							strcpy(item.vm_id, vm->id);
-							strcpy(item.vm_type_id, vm->type->id);
-							item.client_id = vm->client_id;
-							item.server_id = server->id;
-							item.vm_state = (char) vm->state;
-
-							if (write_all(response_fd, &item, sizeof(item)) != 1) {
-								end_client = true;
-								break;
-							}
-						}
-					}
-
-					pthread_rwlock_unlock(&dc->state_lock);
-					break;
-				}
-				
-                default:
-					break;
-                
+				pthread_mutex_unlock(&dc->mutex);
+				pthread_rwlock_unlock(&dc->state_lock);
+				break;
             }
-            if(end_client) break;
-		}
-		close(request_fd);
-        close(response_fd);
+            case RESERVE: {
+                ReserveRequest reserve;
+                Reservation new_reservation = {0};
+                if (read_all(request_fd, &reserve, sizeof(ReserveRequest)) != 1) {
+                    end_client = true;
+					break;
+                }
+                strcpy(new_reservation.id, reserve.reservation_id);
+                new_reservation.items_count = reserve.items_count;
+
+                for(size_t i = 0; i < reserve.items_count; i++){
+                    ReserveRequestItems item;
+					if (read_all(request_fd, &item, sizeof(ReserveRequestItems)) != 1) {
+						end_client = true;
+						break;
+                    }
+                    strcpy(new_reservation.items[i].vm_type_id, item.vm_type_id);
+                    new_reservation.items[i].amount = item.amount;
+                    new_reservation.items[i].server_id = item.server_id;
+                }
+				if (!end_client && !has_reserved && new_reservation.items_count > 0) {
+					pthread_rwlock_wrlock(&dc->state_lock);
+					result = datacenter_reserve(dc, &new_reservation) != 0;
+					if (result == 0) {
+						has_reserved = true;
+						strcpy(pending_reservation_id, new_reservation.id);
+						// O LIST precisa de identificar quem reservou cada VM.
+						for (size_t i = 0; i < new_reservation.num_vms; i++) {
+							new_reservation.vms[i]->client_id = (int)request->client_id;
+						}
+					}
+					pthread_rwlock_unlock(&dc->state_lock);
+				}
+				break;
+			}
+            
+			case EXE: {
+				char id[MAX_STRING_SIZE];
+				if (read_all(request_fd, id, sizeof(id)) != 1) {
+					end_client = true;
+					break;
+				}
+				pthread_rwlock_rdlock(&dc->state_lock);
+				pthread_mutex_lock(&dc->mutex);
+				result = (char) datacenter_execute(&dc, id);
+				pthread_mutex_unlock(&dc->mutex);
+				pthread_rwlock_unlock(&dc->state_lock);
+
+				break;
+			}
+
+			case LIST: {
+				ListResponse lista = {0};
+				ListResponseItem *items = NULL;
+				// Mantém a contagem e a lista consistentes enquanto a wait thread
+				// pode ter VMs terminadas para remover.
+				pthread_rwlock_wrlock(&dc->state_lock);
+
+				for (size_t i = 0; i < dc->num_servers; i++) {
+					lista.num_vms += dc->servers[i].num_hosted_vms;
+				}
+
+				if (lista.num_vms > 0) {
+					items = malloc(lista.num_vms * sizeof(*items));
+                }
+				size_t k = 0;
+				for (size_t i = 0; i < dc->num_servers && lista.result == 0; i++) {
+					Server *server = &dc->servers[i];
+					for (size_t j = 0; j < server->num_hosted_vms; j++) {
+						VM *vm = server->hosted_vms[j];
+						strcpy(items[k].vm_id, vm->id);
+						strcpy(items[k].vm_type_id, vm->type->id);
+						items[k].client_id = vm->client_id;
+						items[k].server_id = server->id;
+						items[k].vm_state = (char)vm->state;
+						k++;
+					}
+				}
+				pthread_rwlock_unlock(&dc->state_lock);
+				// A escrita no FIFO pode bloquear. A cópia já está completa.
+				end_client = write_all(response_fd, &lista, sizeof(lista)) != 1;
+
+				for (size_t i = 0; i < lista.num_vms && !end_client; i++) {
+					end_client = write_all(response_fd, &items[i], sizeof(items[i])) != 1;
+				}
+
+				free(items);
+				continue;  // O LIST já enviou a sua resposta completa.
+			}
+        }
+        if (!end_client) {
+			end_client = write_all(response_fd, &result, sizeof(result)) != 1;
+        }	
+	}
+	// No fim da sessão, liberta a reserva se o cliente saiu antes de a executar.
+	// Este bloco corre tanto após DISCONNECT como após uma saída abrupta.
+	if (pending_reservation_id[0] != '\0') {
+		pthread_rwlock_wrlock(&dc->state_lock);
+
+		for (size_t i = 0; i < dc->num_reservations; i++) {
+			Reservation *res = &dc->reservations[i];
+			if (res->state == RES_STATE_PENDING && strcmp(res->id, pending_reservation_id) == 0) {
+				reservation_destroy(dc, res);
+				break;
+			}
+    	}
+		pthread_rwlock_unlock(&dc->state_lock);
+	}
+	close(request_fd);
+    close(response_fd);
 }
 
-/*
-// Cada worker vai buscar um ficheiro .conf ainda não processado e executa os seus comandos.
-static void *worker_thread(void *arg) {
-    WorkerArgs *args = (WorkerArgs *)arg;
-    while (1) {
-        pthread_mutex_lock(&args->work_mutex);
-        if (args->next_file >= args->conf_count) {
-            pthread_mutex_unlock(&args->work_mutex);
-            return NULL;
-        }
-        int i = args->next_file;
-        args->next_file++;
-        pthread_mutex_unlock(&args->work_mutex);
-        char conf_path[MAX_PATH_SIZE];
-        int written = snprintf(conf_path, sizeof(conf_path), "%s/%s", args->input_dir, args->conf_files[i]->d_name);
-        if (written < 0 || (size_t)written >= sizeof(conf_path)) {
-			pthread_mutex_lock(&args->dc->output_mutex);
-            fprintf(stderr, "Configuration file path is too long.\n");
-            pthread_mutex_unlock(&args->dc->output_mutex);
-			pthread_mutex_lock(&args->work_mutex);
-            args->error = 1;
-            pthread_mutex_unlock(&args->work_mutex);
-            return NULL;
-        }
 
-        int fd = open(conf_path, O_RDONLY);
-        if (fd == -1) {
-			pthread_mutex_lock(&args->dc->output_mutex);
-            perror("open");
-			pthread_mutex_unlock(&args->dc->output_mutex);
-            pthread_mutex_lock(&args->work_mutex);
-            args->error = 1;
-            pthread_mutex_unlock(&args->work_mutex);
+void *worker_consumer_thread(void *arg) {
+    RequestBuffer *buffer = arg;
+    while (1) {
+        pthread_mutex_lock(&buffer->mutex);
+        while (buffer->count == 0 && !buffer->closed) {
+            pthread_cond_wait(&buffer->can_consume, &buffer->mutex);
+        }
+		// Se a fila continua vazia, a main já a fechou.
+        if (!buffer->count == 0) {
+            pthread_mutex_unlock(&buffer->mutex);
             return NULL;
         }
-        process_commands(args->dc, fd);
-        close(fd);
+		// Guarda uma cópia local do pedido para a main poder reutilizar o buffer.
+        ConnectRequest request = buffer->requests[buffer->remove_index];
+        buffer->remove_index = (buffer->remove_index + 1) % buffer->capacity;
+        buffer->count--;
+		pthread_mutex_unlock(&buffer->mutex);
+		// Atende o cliente com o mutex do buffer já libertado.
+        process_client(buffer->dc, &request);
+		// A sessão terminou. Liberta a vaga do cliente e avisa a main.
+        pthread_mutex_lock(&buffer->mutex);
+        buffer->occupied--;
+        pthread_cond_signal(&buffer->can_produce);
+        pthread_mutex_unlock(&buffer->mutex);
     }
 }
-*/
 
 
 int main(int argc, char **argv){
@@ -305,40 +293,106 @@ int main(int argc, char **argv){
     	return 1;
 	}
 
-	int register_fd = open(register_fifo, O_RDWR);
-	if (register_fd == -1) {
-		perror("open");
-		unlink(register_fifo);
-		return 1;
-	}
+	// Cria o buffer vazio, com zero clientes admitidos e aberto a novos pedidos.
+	RequestBuffer buffer = {0};
+	// Guarda o endereço do datacenter partilhado pelas workers.
+    buffer.dc = &dc;
 
-	pthread_t wait_thread;
-
-	if (pthread_create(&wait_thread, NULL, vm_wait_thread, &dc) != 0) {
-		close(register_fd);
-		unlink(register_fifo);
-		datacenter_destroy(&dc);
-		return 1;
-	}
-
-	ConnectRequest request;
-
-    while ((read_all(register_fd, &request, sizeof(ConnectRequest))) == 1) {
-		if (request.opcode != CONNECT) {
-            fprintf(stderr, "Unexpected opcode on register FIFO.\n");
-            continue;
-        }
-		
-		process_client(&dc,&request);
+	if (init_request_buffer(&buffer, max_clients) != 0) {
+        fprintf(stderr, "Failed to initialize request buffer.\n");
+        unlink(register_fifo);
+        return 1;
     }
 
-    close(register_fd);
+	pthread_t wait_thread;
+    bool wait_started = pthread_create(&wait_thread, NULL, vm_wait_thread, &dc) == 0;
+
+	pthread_t *workers = NULL;
+    size_t created = 0;
+    int status = 0;
+
+	if (!wait_started) {
+        fprintf(stderr, "Failed to create VM wait thread.\n");
+        status = 1;
+    } else {
+        workers = malloc(max_clients * sizeof(*workers));
+        if (workers != NULL) {
+            while (created < max_clients) {
+                if (pthread_create(&workers[created], NULL, worker_consumer_thread, &buffer) != 0) {
+                    break;
+                }
+                created++;
+            }
+        }
+		if (created != max_clients) {
+            fprintf(stderr, "Failed to start all workers.\n");
+            status = 1;
+        }
+    }
+	if (status == 0) {
+		int register_fd = open(register_fifo, O_RDWR);
+		if (register_fd == -1) {
+			perror("open");
+			unlink(register_fifo);
+			status = 1;
+		}
+	}
+	int register_fd = -1;
+	while (status == 0) {
+        ConnectRequest request;
+        int received = read_all(register_fd, &request, sizeof(request));
+
+        if (received != 1) {
+            status = received < 0;
+            break;
+        }
+
+        if (request.opcode != CONNECT) {
+            continue;
+        }
+
+        pthread_mutex_lock(&buffer.mutex);
+
+        while (buffer.occupied == buffer.capacity) {
+            pthread_cond_wait(&buffer.can_produce, &buffer.mutex);
+        }
+
+        buffer.requests[buffer.remove_index] = request;
+        buffer.remove_index = (buffer.remove_index + 1) % buffer.capacity;
+        buffer.count++;
+		buffer.occupied++;
+
+        pthread_cond_signal(&buffer.can_consume);
+        pthread_mutex_unlock(&buffer.mutex);
+    }
+	// Acorda as workers que estiverem à espera de pedidos.
+    pthread_mutex_lock(&buffer.mutex);
+    buffer.closed = true;
+    pthread_cond_broadcast(&buffer.can_consume);
+    pthread_mutex_unlock(&buffer.mutex);
+
+    for (size_t i = 0; i < created; i++) {
+        pthread_join(workers[i], NULL);
+    }
+    free(workers);
+	free(buffer.requests);
+    if (wait_started) {
+        pthread_mutex_lock(&dc.mutex);
+        dc.shutting_down = 1;
+        pthread_cond_signal(&dc.child_cond);
+        pthread_mutex_unlock(&dc.mutex);
+
+        pthread_join(wait_thread, NULL);
+    }
+    if (register_fd != -1) {
+        close(register_fd);
+    }
     unlink(register_fifo);
-	pthread_mutex_lock(&dc.mutex);
-	dc.shutting_down = 1;
-	pthread_cond_signal(&dc.child_cond);
-	pthread_mutex_unlock(&dc.mutex);
-	pthread_join(wait_thread, NULL);
+
+    pthread_cond_destroy(&buffer.can_consume);
+    pthread_cond_destroy(&buffer.can_produce);
+    pthread_mutex_destroy(&buffer.mutex);
     datacenter_destroy(&dc);
-    return 0;
+
+    return status;
 }
