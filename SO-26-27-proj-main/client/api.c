@@ -76,8 +76,49 @@ int cloudIst_connect(char const* req_pipe_path, char const* resp_pipe_path, char
         unlink(req_pipe_path);
         return 1;
     }
+
+    // Mantém uma ponta de leitura enquanto abre a escrita dos pedidos.
+    int request_open_fd = open(req_pipe_path, O_RDWR);
+    if (request_open_fd == -1) {
+        perror(req_pipe_path);
+        unlink(req_pipe_path);
+        unlink(resp_pipe_path);
+        return 1;
+    }
+
+    request_fd = open(req_pipe_path, O_WRONLY);
+    if (request_fd == -1) {
+        perror(req_pipe_path);
+        close(request_open_fd);
+        unlink(req_pipe_path);
+        unlink(resp_pipe_path);
+        return 1;
+    }
+    close(request_open_fd);
+
+    // Mantém uma ponta de escrita até chegar a confirmação da ligação.
+    int response_keepalive_fd = open(resp_pipe_path, O_RDWR);
+    if (response_keepalive_fd == -1) {
+        perror(resp_pipe_path);
+        close(request_fd);
+        request_fd = -1;
+        unlink(req_pipe_path);
+        unlink(resp_pipe_path);
+        return 1;
+    }
+
+    response_fd = open(resp_pipe_path, O_RDONLY);
+    if (response_fd == -1) {
+        perror(resp_pipe_path);
+        close(response_keepalive_fd);
+        close(request_fd);
+        request_fd = -1;
+        unlink(req_pipe_path);
+        unlink(resp_pipe_path);
+        return 1;
+    }
+
     // O CONNECT envia o ID do cliente e os dois caminhos em campos de tamanho fixo.
-    // O strncpy preenche com zeros o espaço que sobra em cada caminho.
     ConnectRequest request = {0};
     request.opcode = CONNECT;
     request.client_id = client_id;
@@ -87,6 +128,11 @@ int cloudIst_connect(char const* req_pipe_path, char const* resp_pipe_path, char
     int reg_fd = open(server_pipe_path, O_WRONLY);
     if (reg_fd == -1) {
         perror(server_pipe_path);
+        close(response_keepalive_fd);
+        close(request_fd);
+        close(response_fd);
+        request_fd = -1;
+        response_fd = -1;
         unlink(req_pipe_path);
         unlink(resp_pipe_path);
         return 1;
@@ -96,32 +142,7 @@ int cloudIst_connect(char const* req_pipe_path, char const* resp_pipe_path, char
     close(reg_fd);
 
     if (sent != 1) {
-        unlink(req_pipe_path);
-        unlink(resp_pipe_path);
-        return 1;
-    }
-
-    request_fd = open(req_pipe_path, O_WRONLY);
-    if (request_fd == -1) {
-        perror(req_pipe_path);
-        unlink(req_pipe_path);
-        unlink(resp_pipe_path);
-        return 1;
-    }
-
-    response_fd = open(resp_pipe_path, O_RDONLY);
-    if (response_fd == -1) {
-        perror(resp_pipe_path);
-        close(request_fd);
-        request_fd = -1;
-        unlink(req_pipe_path);
-        unlink(resp_pipe_path);
-        return 1;
-    }
-
-    ConnectResponse response;
-    if (read_all(response_fd, &response, sizeof(ConnectResponse)) != 1 ||
-        response.result != 0) {
+        close(response_keepalive_fd);
         close(request_fd);
         close(response_fd);
         request_fd = -1;
@@ -130,6 +151,19 @@ int cloudIst_connect(char const* req_pipe_path, char const* resp_pipe_path, char
         unlink(resp_pipe_path);
         return 1;
     }
+
+    ConnectResponse response;
+    if (read_all(response_fd, &response, sizeof(ConnectResponse)) != 1 || response.result != 0) {
+        close(response_keepalive_fd);
+        close(request_fd);
+        close(response_fd);
+        request_fd = -1;
+        response_fd = -1;
+        unlink(req_pipe_path);
+        unlink(resp_pipe_path);
+        return 1;
+    }
+    close(response_keepalive_fd);
 
     strcpy(request_path, req_pipe_path);
     strcpy(response_path, resp_pipe_path);
@@ -241,7 +275,6 @@ int cloudIst_list_vms() {
         if (read_all(response_fd, &item, sizeof(ListResponseItem)) != 1) return 1;
         print_vm(item.vm_id, item.vm_type_id, item.server_id, item.vm_state);
     }
-    //TODO: dont forget to print output to stdout using the format from function print_vm()
     return 0;
 }
 

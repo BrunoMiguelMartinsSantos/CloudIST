@@ -23,7 +23,7 @@ typedef struct {
     size_t capacity; 		 // Número de lugares no buffer.
 	size_t insert_index; 	 // Posição onde a main coloca o próximo pedido.
 	size_t remove_index; 	 // Posição de onde a worker retira o próximo pedido.
-	size_t count;            // Pedidos que ainda estão na fila.
+	size_t count;            // conta os CONNECT na fila
     size_t occupied;         // Clientes admitidos cuja sessão ainda não acabou.
     bool closed;             // A anfitriã terminou de receber pedidos.
 
@@ -61,48 +61,60 @@ int init_request_buffer(RequestBuffer *buffer, size_t max_clients) {
 
 
 void process_client(DataCenter *dc, const ConnectRequest *request) {
+	int temporary_fd = open(request->request_path, O_RDWR);
+	if (temporary_fd == -1) {
+		return;
+	}
+	
 	int request_fd = open(request->request_path, O_RDONLY);
 	if (request_fd == -1) {
 		perror(request->request_path);
+		close(temporary_fd);
 		return;
 	}
-	int response_fd = open(request->response_path, O_WRONLY);
-	if (response_fd == -1) {
-		perror(request->response_path);
+	close(temporary_fd);
+	temporary_fd = open(request->response_path, O_RDWR);
+	if (temporary_fd == -1) {
 		close(request_fd);
 		return;
 	}
+	
+	int response_fd = open(request->response_path, O_WRONLY);
+	if (response_fd == -1) {
+		perror(request->response_path);
+		close(temporary_fd);
+		close(request_fd);
+		return;
+	}
+	close(temporary_fd);
 	// O cliente espera pela resposta ao CONNECT antes de enviar comandos.
 	ConnectResponse response = {0};
 	response.num_servers = dc->num_servers;
     response.ram = dc->servers[0].total.ram;
     response.disk = dc->servers[0].total.disk;
     response.cpus = dc->servers[0].total.cpu;
-	bool end_client = write_all(response_fd, &response, sizeof(response)) != 1;
+	bool end_connection = write_all(response_fd, &response, sizeof(response)) != 1;
 	// Estes dados pertencem apenas à sessão que esta worker está a atender.
 	bool has_reserved = false;
     char pending_reservation_id[MAX_STRING_SIZE] = {0};
     char opcode;
-	while (read_all(request_fd, &opcode, sizeof(char)) == 1) {
+	while (!end_connection && read_all(request_fd, &opcode, sizeof(char)) == 1) {
 		char result = 1;	
 		switch (opcode) {
 			case DISCONNECT: {
-				end_client = true;
+				end_connection = true;
                 break;
             }
-
 			case DEFINE: {
 				// O opcode já foi lido. Falta receber a definição da VM.
 				VMType vm_type;
 				if (read_all(request_fd, &vm_type, sizeof(VMType)) != 1) {
-					end_client = true;
+					end_connection = true;
                     break;
 				}
 				pthread_rwlock_rdlock(&dc->state_lock);
 				pthread_mutex_lock(&dc->mutex);
-				if (datacenter_define_VM(&dc, &vm_type) != 0) {
-					result = 1;
-				}
+				result = datacenter_define_VM(dc, &vm_type) != 0;
 				pthread_mutex_unlock(&dc->mutex);
 				pthread_rwlock_unlock(&dc->state_lock);
 				break;
@@ -111,7 +123,7 @@ void process_client(DataCenter *dc, const ConnectRequest *request) {
                 ReserveRequest reserve;
                 Reservation new_reservation = {0};
                 if (read_all(request_fd, &reserve, sizeof(ReserveRequest)) != 1) {
-                    end_client = true;
+                    end_connection = true;
 					break;
                 }
                 strcpy(new_reservation.id, reserve.reservation_id);
@@ -120,14 +132,14 @@ void process_client(DataCenter *dc, const ConnectRequest *request) {
                 for(size_t i = 0; i < reserve.items_count; i++){
                     ReserveRequestItems item;
 					if (read_all(request_fd, &item, sizeof(ReserveRequestItems)) != 1) {
-						end_client = true;
+						end_connection = true;
 						break;
                     }
                     strcpy(new_reservation.items[i].vm_type_id, item.vm_type_id);
                     new_reservation.items[i].amount = item.amount;
                     new_reservation.items[i].server_id = item.server_id;
                 }
-				if (!end_client && !has_reserved && new_reservation.items_count > 0) {
+				if (!end_connection && !has_reserved && new_reservation.items_count > 0) {
 					pthread_rwlock_wrlock(&dc->state_lock);
 					result = datacenter_reserve(dc, &new_reservation) != 0;
 					if (result == 0) {
@@ -146,12 +158,12 @@ void process_client(DataCenter *dc, const ConnectRequest *request) {
 			case EXE: {
 				char id[MAX_STRING_SIZE];
 				if (read_all(request_fd, id, sizeof(id)) != 1) {
-					end_client = true;
+					end_connection = true;
 					break;
 				}
 				pthread_rwlock_rdlock(&dc->state_lock);
 				pthread_mutex_lock(&dc->mutex);
-				result = (char) datacenter_execute(&dc, id);
+				result = datacenter_execute(dc, id) != 0;
 				pthread_mutex_unlock(&dc->mutex);
 				pthread_rwlock_unlock(&dc->state_lock);
 
@@ -164,16 +176,16 @@ void process_client(DataCenter *dc, const ConnectRequest *request) {
 				// Mantém a contagem e a lista consistentes enquanto a wait thread
 				// pode ter VMs terminadas para remover.
 				pthread_rwlock_wrlock(&dc->state_lock);
-
+				// Conta e copia as VMs sob o lock para que a contagem corresponda aos itens enviados.
 				for (size_t i = 0; i < dc->num_servers; i++) {
 					lista.num_vms += dc->servers[i].num_hosted_vms;
 				}
 
 				if (lista.num_vms > 0) {
-					items = malloc(lista.num_vms * sizeof(*items));
+					items = calloc(lista.num_vms, sizeof(*items));
                 }
 				size_t k = 0;
-				for (size_t i = 0; i < dc->num_servers && lista.result == 0; i++) {
+				for (size_t i = 0; i < dc->num_servers; i++) {
 					Server *server = &dc->servers[i];
 					for (size_t j = 0; j < server->num_hosted_vms; j++) {
 						VM *vm = server->hosted_vms[j];
@@ -186,19 +198,19 @@ void process_client(DataCenter *dc, const ConnectRequest *request) {
 					}
 				}
 				pthread_rwlock_unlock(&dc->state_lock);
-				// A escrita no FIFO pode bloquear. A cópia já está completa.
-				end_client = write_all(response_fd, &lista, sizeof(lista)) != 1;
+				// Escreve no FIFO depois de libertar o lock, pois a escrita pode bloquear.
+				end_connection = write_all(response_fd, &lista, sizeof(lista)) != 1;
 
-				for (size_t i = 0; i < lista.num_vms && !end_client; i++) {
-					end_client = write_all(response_fd, &items[i], sizeof(items[i])) != 1;
+				for (size_t i = 0; i < lista.num_vms && !end_connection; i++) {
+					end_connection = write_all(response_fd, &items[i], sizeof(items[i])) != 1;
 				}
 
 				free(items);
 				continue;  // O LIST já enviou a sua resposta completa.
 			}
         }
-        if (!end_client) {
-			end_client = write_all(response_fd, &result, sizeof(result)) != 1;
+        if (!end_connection) {
+			end_connection = write_all(response_fd, &result, sizeof(result)) != 1;
         }	
 	}
 	// No fim da sessão, liberta a reserva se o cliente saiu antes de a executar.
@@ -228,11 +240,11 @@ void *worker_consumer_thread(void *arg) {
             pthread_cond_wait(&buffer->can_consume, &buffer->mutex);
         }
 		// Se a fila continua vazia, a main já a fechou.
-        if (!buffer->count == 0) {
+        if (buffer->count == 0) {
             pthread_mutex_unlock(&buffer->mutex);
             return NULL;
         }
-		// Guarda uma cópia local do pedido para a main poder reutilizar o buffer.
+		// Copia o pedido antes de libertar o mutex: a thread principal pode reutilizar esta posição.
         ConnectRequest request = buffer->requests[buffer->remove_index];
         buffer->remove_index = (buffer->remove_index + 1) % buffer->capacity;
         buffer->count--;
@@ -241,6 +253,7 @@ void *worker_consumer_thread(void *arg) {
         process_client(buffer->dc, &request);
 		// A sessão terminou. Liberta a vaga do cliente e avisa a main.
         pthread_mutex_lock(&buffer->mutex);
+		// A vaga só fica disponível quando process_client() termina.
         buffer->occupied--;
         pthread_cond_signal(&buffer->can_produce);
         pthread_mutex_unlock(&buffer->mutex);
@@ -286,6 +299,14 @@ int main(int argc, char **argv){
 		fprintf(stderr, "Failed to configure Data Center.\n");
 		return 1;
 	}
+
+	// Ignora SIGPIPE para que a worker possa tratar o erro de escrita
+	// se o cliente fechar o FIFO de respostas.
+	if (signal(SIGPIPE, SIG_IGN) == SIG_ERR) {
+		perror("signal SIGPIPE");
+		return 1;
+	}
+
 	dc.local_cores = local_cores;
 
 	if (mkfifo(register_fifo, S_IRUSR | S_IWUSR) == -1) {
@@ -303,10 +324,8 @@ int main(int argc, char **argv){
         unlink(register_fifo);
         return 1;
     }
-
 	pthread_t wait_thread;
     bool wait_started = pthread_create(&wait_thread, NULL, vm_wait_thread, &dc) == 0;
-
 	pthread_t *workers = NULL;
     size_t created = 0;
     int status = 0;
@@ -329,36 +348,32 @@ int main(int argc, char **argv){
             status = 1;
         }
     }
+	int register_fd = -1;
 	if (status == 0) {
-		int register_fd = open(register_fifo, O_RDWR);
+		register_fd = open(register_fifo, O_RDWR);
 		if (register_fd == -1) {
 			perror("open");
 			unlink(register_fifo);
 			status = 1;
 		}
 	}
-	int register_fd = -1;
 	while (status == 0) {
         ConnectRequest request;
         int received = read_all(register_fd, &request, sizeof(request));
-
         if (received != 1) {
-            status = received < 0;
+            status = received == -1;
             break;
         }
-
         if (request.opcode != CONNECT) {
             continue;
         }
-
         pthread_mutex_lock(&buffer.mutex);
-
         while (buffer.occupied == buffer.capacity) {
             pthread_cond_wait(&buffer.can_produce, &buffer.mutex);
         }
 
-        buffer.requests[buffer.remove_index] = request;
-        buffer.remove_index = (buffer.remove_index + 1) % buffer.capacity;
+        buffer.requests[buffer.insert_index] = request;
+        buffer.insert_index = (buffer.insert_index + 1) % buffer.capacity;
         buffer.count++;
 		buffer.occupied++;
 
@@ -381,7 +396,6 @@ int main(int argc, char **argv){
         dc.shutting_down = 1;
         pthread_cond_signal(&dc.child_cond);
         pthread_mutex_unlock(&dc.mutex);
-
         pthread_join(wait_thread, NULL);
     }
     if (register_fd != -1) {
@@ -393,6 +407,5 @@ int main(int argc, char **argv){
     pthread_cond_destroy(&buffer.can_produce);
     pthread_mutex_destroy(&buffer.mutex);
     datacenter_destroy(&dc);
-
     return status;
 }
