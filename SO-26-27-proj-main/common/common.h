@@ -5,6 +5,7 @@
 #include <pthread.h>
 #include "constants.h"
 #include "resources.h"
+#include <time.h>
 
 typedef struct VMType{
     char id[MAX_STRING_SIZE];        // Id of VM type. eg: "V1"
@@ -64,6 +65,11 @@ typedef struct Reservation {
     VM *vms[MAX_RESERVATION_VMS];                   // List of VMs in this reservation.
     size_t num_vms;                                 // Number of VMs in this reservation.
     size_t running_vms;                           
+    unsigned int timeout_seconds;
+    pid_t client_pid;
+    struct timespec deadline;
+    int timed_out;
+    int kill_sent;
     ReservationState state;                         // State of the reservation.
 } Reservation;
 
@@ -85,6 +91,7 @@ typedef struct {
     char request_path[MAX_PIPE_PATH_LENGTH];
     char response_path[MAX_PIPE_PATH_LENGTH];
     unsigned int client_id;
+    //pid_t client_pid;
 } ConnectRequest;
 
 // Resposta ao CONNECT enviada pelo servidor no FIFO de respostas.
@@ -107,6 +114,7 @@ typedef struct{
 typedef struct{
     char reservation_id[MAX_STRING_SIZE];
     size_t items_count;
+    unsigned int timeout_seconds;
 } ReserveRequest;
 
 typedef struct {
