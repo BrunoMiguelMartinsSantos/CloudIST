@@ -408,6 +408,13 @@ size_t parse_reserve(int fd, Reservation *reservation, size_t max_pairs){
       return 0;
     }
 
+    size_t number_size_t;
+    if(read_size_t(fd, &number_size_t, &delimiter)) {
+      cleanup(fd, delimiter);
+      return 0;
+    }
+    tmp.timeout_seconds = (unsigned int) number_size_t;
+    
     tmp.items_count++;
 
     // Check if pairs ended.

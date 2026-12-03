@@ -128,6 +128,7 @@ void process_client(DataCenter *dc, const ConnectRequest *request) {
                 }
                 strcpy(new_reservation.id, reserve.reservation_id);
                 new_reservation.items_count = reserve.items_count;
+				new_reservation.timeout_seconds = reserve.timeout_seconds;
 
                 for(size_t i = 0; i < reserve.items_count; i++){
                     ReserveRequestItems item;

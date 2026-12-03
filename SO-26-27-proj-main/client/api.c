@@ -222,6 +222,7 @@ int cloudIst_reserve(Reservation reservation) {
 
     strcpy(pedido.reservation_id,reservation.id);
     pedido.items_count=reservation.items_count;
+    pedido.timeout_seconds = reservation.timeout_seconds;
 
     if (write_all(request_fd, &opcode, sizeof (char)) != 1 || write_all(request_fd, &pedido, sizeof (ReserveRequest)) != 1) {
         return 1;
