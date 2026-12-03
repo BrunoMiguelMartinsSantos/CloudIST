@@ -11,3 +11,6 @@ client/client
 
 *.docx
 *.pdf
+
+.DS_Store
+**/.DS_Store

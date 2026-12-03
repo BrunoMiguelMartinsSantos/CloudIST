@@ -409,7 +409,7 @@ size_t parse_reserve(int fd, Reservation *reservation, size_t max_pairs){
     }
 
     size_t number_size_t;
-    if(read_size_t(fd, &number_size_t, &delimiter)) {
+    if(read_size_t(fd, &number_size_t, &delimiter) != 0) {
       cleanup(fd, delimiter);
       return 0;
     }
