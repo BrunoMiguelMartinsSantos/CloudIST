@@ -72,14 +72,16 @@ Reservation *find_pending_reservation(DataCenter *dc, const char *reservation_id
 void reservation_destroy(DataCenter *dc, Reservation *reservation);
 
 /**
- * Runs in the child process after fork(): sets resource limits (RAM,
- * disk) and execs the VM's workload under cpulimit. Never returns
- * (either execs successfully or calls exit(1) on failure).
+ * Runs in the child process after fork(). Sets memory and file size limits
+ * and launches the VM's executable through cpulimit.
+ * Never returns. On failure, calls _exit(1).
  *
  * @param vm Pointer to the VM being spawned.
- * Executa no processo filho, aplica os limites de RAM e disco e lança a aplicação da VM através do cpulimit.
-*/
-void spawn_vm_child(VM *vm, const char *reservation_id, size_t num_servers, size_t local_cores); // alteracao devido à nova formula2
+ * @param reservation_id Reservation ID used to locate the VM's working directory.
+ * @param num_servers Number of servers configured in CloudIST.
+ * @param local_cores Number of local CPU cores assigned to CloudIST.
+ */
+void spawn_vm_child(VM *vm, const char *reservation_id, size_t num_servers, size_t local_cores);
 
 /**
  * Forks one child per VM in the reservation, calling spawn_vm_child()

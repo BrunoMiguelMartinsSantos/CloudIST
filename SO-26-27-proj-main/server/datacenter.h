@@ -25,6 +25,7 @@ typedef struct DataCenter {
     pthread_cond_t child_cond;
     size_t active_children;
     int shutting_down;
+    int highest_fifo_fd; // Maior descritor registado, usado para fechar os descritores herdados pelos filhos.
     pthread_rwlock_t state_lock;
     pthread_mutex_t output_mutex;
 } DataCenter;

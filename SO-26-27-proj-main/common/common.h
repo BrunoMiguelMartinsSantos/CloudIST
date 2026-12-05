@@ -28,7 +28,7 @@ typedef struct VM {
   Server *server; // Server where the VM is placed.
   pid_t pid;      // PID of executable file.
   VMState state;  // State of the VM.
-  int client_id;  //TODO use this in the List operation
+  int client_id;  // ID da sessão que reservou a VM, apresentado no LIST.
 } VM;
 
 typedef struct Server {
@@ -65,11 +65,10 @@ typedef struct Reservation {
     VM *vms[MAX_RESERVATION_VMS];                   // List of VMs in this reservation.
     size_t num_vms;                                 // Number of VMs in this reservation.
     size_t running_vms;                           
-    unsigned int timeout_seconds;
-    pid_t client_pid;
-    struct timespec deadline;
-    int timed_out;
-    int kill_sent;
+    unsigned int timeout_seconds;                   // Tempo máximo de execução contado a partir do arranque.
+    pid_t client_pid;                               // PID do cliente a avisar com SIGUSR1. Vale 0 após a desconexão.
+    pid_t timer_pid;                                // PID do temporizador ativo, seja o do timeout ou o da tolerância
+    int timed_out;                                  // Indica que o prazo expirou e já foi enviado SIGTERM.
     ReservationState state;                         // State of the reservation.
 } Reservation;
 
@@ -84,14 +83,13 @@ typedef enum {
   NOOP = 7
 } Opcode;
 
-// Pedido CONNECT enviado pelo cliente no FIFO de registo.
-// Os caminhos identificam os dois FIFOs privados da sessão.
+
 typedef struct {
     char opcode;
     char request_path[MAX_PIPE_PATH_LENGTH];
     char response_path[MAX_PIPE_PATH_LENGTH];
     unsigned int client_id;
-    //pid_t client_pid;
+    pid_t client_pid; // Permite ao servidor enviar SIGUSR1 ao processo do cliente.
 } ConnectRequest;
 
 // Resposta ao CONNECT enviada pelo servidor no FIFO de respostas.
@@ -114,7 +112,7 @@ typedef struct{
 typedef struct{
     char reservation_id[MAX_STRING_SIZE];
     size_t items_count;
-    unsigned int timeout_seconds;
+    unsigned int timeout_seconds; // Último argumento do comando R, em segundos.
 } ReserveRequest;
 
 typedef struct {

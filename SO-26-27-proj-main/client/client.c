@@ -47,20 +47,40 @@ int main(int argc, char **argv){
     }
     client_id = (unsigned int) parsed_long;
     
+    struct sigaction action = {0};
+    action.sa_handler = cloudIst_handle_sigusr1;
+    // Durante o handler, nenhum sinal adicional é bloqueado por esta máscara.
+    sigemptyset(&action.sa_mask);
+    // Regista o handler de SIGUSR1 antes de abrir a sessão.
+    // Ignora SIGPIPE para que uma escrita num FIFO sem leitores devolva EPIPE.
+    if (sigaction(SIGUSR1, &action, NULL) == -1 ||
+        signal(SIGPIPE, SIG_IGN) == SIG_ERR) {
+        return 1;
+    }
+
     if (cloudIst_connect(req_pipe_path, resp_pipe_path, register_pipe_path, client_id)) {
         return 1;
     }
 
     run_commands(input_fd);
+    // Bloqueia apenas SIGUSR1 enquanto a desconexão fecha e remove os FIFOs.
+    sigset_t mask;
+    sigemptyset(&mask);
+    sigaddset(&mask, SIGUSR1);
+    if (sigprocmask(SIG_BLOCK, &mask, NULL) == -1) return 1;
 
     int ret = 0;
 
     if (cloudIst_disconnect() != 0)
         ret = 1;
+
+    // Um SIGUSR1 recebido durante a desconexão pode agora ser entregue ao handler.
+    if (sigprocmask(SIG_UNBLOCK, &mask, NULL) == -1) ret = 1;
     
-    if (close(input_fd) == -1) {
+    // Fecha o ficheiro de comandos quando o cliente o abriu.
+    if (input_fd != STDIN_FILENO && close(input_fd) == -1) {
         perror("Error closing input file");
-        return 1;
+        ret = 1;
     }
 
     return ret;

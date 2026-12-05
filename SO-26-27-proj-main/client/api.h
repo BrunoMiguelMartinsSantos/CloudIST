@@ -43,5 +43,8 @@ int cloudIst_list_vms();
 /// @return 1 if the command is invalid, 0 otherwise.
 int send_command(ParsedCommand *cmd);
 
+/// Handles SIGUSR1 from the server by reporting the timeout and terminating the client.
+/// @param sig The signal number delivered to the handler.
+void cloudIst_handle_sigusr1(int sig);
 
 #endif // API__H

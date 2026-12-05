@@ -389,45 +389,45 @@ size_t parse_reserve(int fd, Reservation *reservation, size_t max_pairs){
     cleanup(fd, delimiter);
     return 0;
   }
-
   // Parse VM type and Number of VMs being reserved pairs.
   tmp.items_count = 0;
-  while(tmp.items_count < max_pairs){
-    if(read_string(fd, tmp.items[tmp.items_count].vm_type_id, MAX_STRING_SIZE, &delimiter) != 0 || delimiter != ' '){
+  // Mesmo com o máximo de itens, ainda é preciso ler o timeout.
+  while(tmp.items_count <= max_pairs){
+    char last_field[MAX_STRING_SIZE];
+    char *field = last_field;
+    if (tmp.items_count < max_pairs) {
+      field = tmp.items[tmp.items_count].vm_type_id;
+    }
+    if (read_string(fd, field, MAX_STRING_SIZE, &delimiter) != 0) {
       cleanup(fd, delimiter);
       return 0;
     }
-
-    if(read_size_t(fd, &tmp.items[tmp.items_count].amount, &delimiter) != 0){
-      cleanup(fd, delimiter);
-      return 0;
-    }
-
-    if(read_size_t(fd, &tmp.items[tmp.items_count].server_id, &delimiter) != 0){
-      cleanup(fd, delimiter);
-      return 0;
-    }
-
-    size_t number_size_t;
-    if(read_size_t(fd, &number_size_t, &delimiter) != 0) {
-      cleanup(fd, delimiter);
-      return 0;
-    }
-    tmp.timeout_seconds = (unsigned int) number_size_t;
-    
-    tmp.items_count++;
-
-    // Check if pairs ended.
-    if(delimiter == '\n' || delimiter == '\0'){
+    // Se este campo fechar a linha ou a entrada, corresponde ao timeout em segundos.
+    if (delimiter == '\n' || delimiter == '\0') {
+      size_t timeout;
+      if (parse_size_t_arg(field, &timeout) != 0) {
+          return 0;
+      }
+      tmp.timeout_seconds = (unsigned int)timeout;
       break;
     }
-  }
 
-  if (tmp.items_count == max_pairs && delimiter != '\n' && delimiter != '\0') {
-    cleanup(fd, delimiter);
-    return 0;
-  }
+    if (tmp.items_count == max_pairs) {
+      cleanup(fd, delimiter);
+      return 0;
+    }
 
+    if (read_size_t(fd, &tmp.items[tmp.items_count].amount, &delimiter) != 0 || delimiter != ' ') {
+      cleanup(fd, delimiter);
+      return 0;
+    }
+
+    if (read_size_t(fd, &tmp.items[tmp.items_count].server_id, &delimiter) != 0 || delimiter != ' ') {
+      cleanup(fd, delimiter);
+      return 0;
+    }
+    tmp.items_count++;
+  }
   *reservation = tmp;
   return reservation->items_count;
 }
@@ -503,7 +503,7 @@ void parse_cmd(int fd, ParsedCommand* cmd) {
         " > D <TIPO_VM> <DIR_INPUTS> <CAMINHO_EXEC> <RAM> <DISCO> <VCPU>\n"
         "    Define a VM type and its required resources.\n"
         "\n"
-        " > R <ID_RESERVA> [<TIPO_VM> <QTD> <ID_SERVIDOR>]+\n"
+        " > R <ID_RESERVA> [<TIPO_VM> <QTD> <ID_SERVIDOR>]+ <TIMEOUT>\n"
         "    Reserve one or more VMs on the specified servers.\n"    
         "\n"
         " > A <ID_RESERVA>\n"

@@ -5,6 +5,7 @@
 #include <time.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 void datacenter_init(DataCenter *dc) {
   dc->servers = NULL;
@@ -15,6 +16,7 @@ void datacenter_init(DataCenter *dc) {
   dc->configured = 0;
   dc->active_children = 0;
   dc->shutting_down = 0;
+  dc->highest_fifo_fd = STDERR_FILENO; // Começa no último descritor padrão e atualiza o máximo à medida que abre os FIFOs e pipes.
   pthread_mutex_init(&dc->mutex, NULL);
   pthread_cond_init(&dc->child_cond, NULL);
   pthread_rwlock_init(&dc->state_lock, NULL);
@@ -235,10 +237,12 @@ int datacenter_execute(DataCenter *dc, const char *reservation_id) {
       return 1;
     }
   }
-  // Cria um processo por VM.
-  if (spawn_all_vms(dc,res) != 0) return 1;
-  res->state = RES_STATE_RUNNING;
-  return 0;
+  int result = spawn_all_vms(dc, res);
+  // Mesmo se um fork falhar, a thread de espera tem de recolher os filhos já lançados.
+  if (res->running_vms > 0) {
+      res->state = RES_STATE_RUNNING;
+  }
+  return result;
 }
 
 

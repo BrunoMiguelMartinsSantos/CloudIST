@@ -27,12 +27,20 @@ typedef struct {
     size_t occupied;         // Clientes admitidos cuja sessão ainda não acabou.
     bool closed;             // A anfitriã terminou de receber pedidos.
 
-    pthread_mutex_t mutex;
-    pthread_cond_t can_consume;
-    pthread_cond_t can_produce;
+    pthread_mutex_t mutex;	 // Protege a fila e os contadores de pedidos e sessões.
+    pthread_cond_t can_consume; // As workers esperam aqui até haver um pedido na fila.
+    pthread_cond_t can_produce; // A thread principal espera aqui até haver vaga para admitir um cliente.
 } RequestBuffer;
 
 
+/**
+ * Allocates the request queue and initializes its mutex and condition variables.
+ * On failure, releases any resources already initialized.
+ *
+ * @param buffer Request buffer whose counters have been initialized to zero.
+ * @param max_clients Maximum number of queued and active clients combined.
+ * @return 0 on success, or 1 on failure.
+ */
 int init_request_buffer(RequestBuffer *buffer, size_t max_clients) {
 	if (pthread_mutex_init(&buffer->mutex, NULL) != 0)	return 1;
 
@@ -60,26 +68,54 @@ int init_request_buffer(RequestBuffer *buffer, size_t max_clients) {
 }
 
 
+/**
+ * Opens the FIFO and updates the highest descriptor while holding the mutex.
+ * A child created between these two steps could inherit the FIFO and leave it open.
+ *
+ * @param dc Data center that tracks the highest descriptor.
+ * @param path Path to the FIFO.
+ * @param flags Access flags passed to open().
+ * @return The open descriptor, or -1 on failure.
+ */
+int open_server_fifo(DataCenter *dc, const char *path, int flags) {
+    pthread_mutex_lock(&dc->mutex);
+    int fd = open(path, flags);
+    if (fd > dc->highest_fifo_fd) {
+        dc->highest_fifo_fd = fd;
+    }
+    pthread_mutex_unlock(&dc->mutex);
+    return fd;
+}
+
+
+/**
+ * Serves a client session through its request and response FIFOs.
+ *
+ * @param dc Data center shared by the workers.
+ * @param request Connection request containing the FIFO paths and client identity.
+ */
 void process_client(DataCenter *dc, const ConnectRequest *request) {
-	int temporary_fd = open(request->request_path, O_RDWR);
+	// Abre temporariamente cada FIFO com O_RDWR para que o open() definitivo
+	// não bloqueie à espera de que o cliente abra a extremidade oposta.
+	int temporary_fd = open_server_fifo(dc, request->request_path, O_RDWR);
 	if (temporary_fd == -1) {
 		return;
 	}
 	
-	int request_fd = open(request->request_path, O_RDONLY);
+	int request_fd = open_server_fifo(dc, request->request_path, O_RDONLY);
 	if (request_fd == -1) {
 		perror(request->request_path);
 		close(temporary_fd);
 		return;
 	}
 	close(temporary_fd);
-	temporary_fd = open(request->response_path, O_RDWR);
+	temporary_fd = open_server_fifo(dc, request->response_path, O_RDWR);
 	if (temporary_fd == -1) {
 		close(request_fd);
 		return;
 	}
 	
-	int response_fd = open(request->response_path, O_WRONLY);
+	int response_fd = open_server_fifo(dc, request->response_path, O_WRONLY);
 	if (response_fd == -1) {
 		perror(request->response_path);
 		close(temporary_fd);
@@ -94,7 +130,7 @@ void process_client(DataCenter *dc, const ConnectRequest *request) {
     response.disk = dc->servers[0].total.disk;
     response.cpus = dc->servers[0].total.cpu;
 	bool end_connection = write_all(response_fd, &response, sizeof(response)) != 1;
-	// Estes dados pertencem apenas à sessão que esta worker está a atender.
+	// Cada sessão pode fazer uma reserva. O ID é guardado para tratar o fim da sessão.
 	bool has_reserved = false;
     char pending_reservation_id[MAX_STRING_SIZE] = {0};
     char opcode;
@@ -129,6 +165,7 @@ void process_client(DataCenter *dc, const ConnectRequest *request) {
                 strcpy(new_reservation.id, reserve.reservation_id);
                 new_reservation.items_count = reserve.items_count;
 				new_reservation.timeout_seconds = reserve.timeout_seconds;
+				new_reservation.client_pid = request->client_pid;
 
                 for(size_t i = 0; i < reserve.items_count; i++){
                     ReserveRequestItems item;
@@ -174,10 +211,8 @@ void process_client(DataCenter *dc, const ConnectRequest *request) {
 			case LIST: {
 				ListResponse lista = {0};
 				ListResponseItem *items = NULL;
-				// Mantém a contagem e a lista consistentes enquanto a wait thread
-				// pode ter VMs terminadas para remover.
+				// Mantém o lock durante a contagem e a cópia para que a resposta seja consistente.
 				pthread_rwlock_wrlock(&dc->state_lock);
-				// Conta e copia as VMs sob o lock para que a contagem corresponda aos itens enviados.
 				for (size_t i = 0; i < dc->num_servers; i++) {
 					lista.num_vms += dc->servers[i].num_hosted_vms;
 				}
@@ -221,8 +256,12 @@ void process_client(DataCenter *dc, const ConnectRequest *request) {
 
 		for (size_t i = 0; i < dc->num_reservations; i++) {
 			Reservation *res = &dc->reservations[i];
-			if (res->state == RES_STATE_PENDING && strcmp(res->id, pending_reservation_id) == 0) {
-				reservation_destroy(dc, res);
+			if (res->client_pid == request->client_pid && strcmp(res->id, pending_reservation_id) == 0) {
+				if (res->state == RES_STATE_PENDING) {
+					reservation_destroy(dc, res);
+				} else {
+					res->client_pid = 0;
+				}
 				break;
 			}
     	}
@@ -233,6 +272,13 @@ void process_client(DataCenter *dc, const ConnectRequest *request) {
 }
 
 
+/**
+ * Takes requests from the queue and serves one client at a time.
+ * Exits once the queue is closed and all queued requests have been taken.
+ *
+ * @param arg Pointer to the shared request buffer.
+ * @return NULL when the worker exits.
+ */
 void *worker_consumer_thread(void *arg) {
     RequestBuffer *buffer = arg;
     while (1) {
@@ -250,9 +296,9 @@ void *worker_consumer_thread(void *arg) {
         buffer->remove_index = (buffer->remove_index + 1) % buffer->capacity;
         buffer->count--;
 		pthread_mutex_unlock(&buffer->mutex);
-		// Atende o cliente com o mutex do buffer já libertado.
+		// Atende o cliente sem manter o mutex da fila, para que outras threads possam usá-la.
         process_client(buffer->dc, &request);
-		// A sessão terminou. Liberta a vaga do cliente e avisa a main.
+		// A vaga fica disponível quando a sessão termina. Avisa a thread principal.
         pthread_mutex_lock(&buffer->mutex);
 		// A vaga só fica disponível quando process_client() termina.
         buffer->occupied--;
@@ -317,7 +363,6 @@ int main(int argc, char **argv){
 
 	// Cria o buffer vazio, com zero clientes admitidos e aberto a novos pedidos.
 	RequestBuffer buffer = {0};
-	// Guarda o endereço do datacenter partilhado pelas workers.
     buffer.dc = &dc;
 
 	if (init_request_buffer(&buffer, max_clients) != 0) {
@@ -351,7 +396,9 @@ int main(int argc, char **argv){
     }
 	int register_fd = -1;
 	if (status == 0) {
-		register_fd = open(register_fifo, O_RDWR);
+		// Mantém uma ponta de escrita aberta para continuar a aceitar ligações
+		// quando o último cliente fecha o FIFO de registo.
+		register_fd = open_server_fifo(&dc, register_fifo, O_RDWR);
 		if (register_fd == -1) {
 			perror("open");
 			unlink(register_fifo);
@@ -369,6 +416,7 @@ int main(int argc, char **argv){
             continue;
         }
         pthread_mutex_lock(&buffer.mutex);
+		// Espera que termine uma sessão quando todas as vagas estão ocupadas.
         while (buffer.occupied == buffer.capacity) {
             pthread_cond_wait(&buffer.can_produce, &buffer.mutex);
         }
@@ -381,7 +429,7 @@ int main(int argc, char **argv){
         pthread_cond_signal(&buffer.can_consume);
         pthread_mutex_unlock(&buffer.mutex);
     }
-	// Acorda as workers que estiverem à espera de pedidos.
+	// Fecha a fila e acorda as workers para atenderem os pedidos pendentes antes de sair.
     pthread_mutex_lock(&buffer.mutex);
     buffer.closed = true;
     pthread_cond_broadcast(&buffer.can_consume);
@@ -392,6 +440,7 @@ int main(int argc, char **argv){
     }
     free(workers);
 	free(buffer.requests);
+	// Com as workers terminadas, espera que a thread de recolha trate os últimos filhos.
     if (wait_started) {
         pthread_mutex_lock(&dc.mutex);
         dc.shutting_down = 1;
