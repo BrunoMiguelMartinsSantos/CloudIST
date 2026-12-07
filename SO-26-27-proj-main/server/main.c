@@ -185,7 +185,7 @@ void process_client(DataCenter *dc, const ConnectRequest *request) {
 						strcpy(pending_reservation_id, new_reservation.id);
 						// O LIST precisa de identificar quem reservou cada VM.
 						for (size_t i = 0; i < new_reservation.num_vms; i++) {
-							new_reservation.vms[i]->client_id = (int)request->client_id;
+							new_reservation.vms[i]->client_id = request->client_id;
 						}
 					}
 					pthread_rwlock_unlock(&dc->state_lock);

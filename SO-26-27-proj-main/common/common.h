@@ -28,7 +28,7 @@ typedef struct VM {
   Server *server; // Server where the VM is placed.
   pid_t pid;      // PID of executable file.
   VMState state;  // State of the VM.
-  int client_id;  // ID da sessão que reservou a VM, apresentado no LIST.
+  unsigned client_id;  // ID da sessão que reservou a VM, apresentado no LIST.
 } VM;
 
 typedef struct Server {
