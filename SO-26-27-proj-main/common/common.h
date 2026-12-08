@@ -68,7 +68,7 @@ typedef struct Reservation {
     unsigned int timeout_seconds;                   // Tempo máximo de execução contado a partir do arranque.
     pid_t client_pid;                               // PID do cliente a avisar com SIGUSR1. Vale 0 após a desconexão.
     int timed_out;                                  // Indica que o prazo expirou.
-    int terminate_client;                           // Indica se é para terminar o cliente.
+    struct ReservationTimer *timer;                 // Temporizador associado à execução da reserva.
     ReservationState state;                         // State of the reservation.
 } Reservation;
 
@@ -112,7 +112,7 @@ typedef struct{
 typedef struct{
     char reservation_id[MAX_STRING_SIZE];
     size_t items_count;
-    unsigned int timeout_seconds; // Último argumento do comando R, em segundos.
+    unsigned int timeout_seconds; // Prazo em segundos, indicado após o ID no comando R.
 } ReserveRequest;
 
 typedef struct {
@@ -123,7 +123,7 @@ typedef struct {
 typedef struct {
     char vm_id[44];
     char vm_type_id[MAX_STRING_SIZE];
-    int client_id;
+    unsigned int client_id;
     size_t server_id;
     char vm_state;
 } ListResponseItem;

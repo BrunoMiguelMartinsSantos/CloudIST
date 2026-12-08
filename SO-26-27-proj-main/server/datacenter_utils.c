@@ -218,17 +218,129 @@ void reservation_destroy(DataCenter *dc, Reservation *reservation) {
 }
 
 
+typedef struct ReservationTimer {
+    DataCenter *dc; // Data Center that owns the reservation
+    unsigned int seconds; // Reservation timeout in seconds
+    bool cancelled; // Set to true when waitpid() reports that the last VM has exited
+} ReservationTimer;
 
 
-void *timeout_wait_thread(void *arg){
-   Reservation *res = arg;
-   sleep(res->timeout_seconds);
-   res->timed_out++;
-   signal_running_vms(res,SIGTERM);
+/**
+ * Sends a signal to the cpulimit processes still tracked by a reservation.
+ *
+ * @param res Pointer to the reservation whose processes are signalled.
+ * @param sig Signal to send.
+ * @return true if at least one signal was sent successfully.
+ */
+static bool signal_running_vms(Reservation *res, int sig) {
+    bool sent = false;
+    for (size_t i = 0; i < res->num_vms; i++) {
+        pid_t pid = res->vms[i]->pid;
+        if (pid > 0 && kill(pid, sig) == 0) {
+            sent = true;
+        }
+    }
+    return sent;
+}
+
+/**
+ * Finds the reservation associated with the given timer.
+ *
+ * @param dc Pointer to the Data Center containing the reservations.
+ * @param timer Pointer to the timer used to identify the reservation.
+ * @return Pointer to the matching reservation, or NULL if it is no longer present.
+ * @pre The caller holds dc->mutex.
+ */
+static Reservation *find_timer_reservation(DataCenter *dc, const ReservationTimer *timer) {
+    for (size_t i = 0; i < dc->num_reservations; i++) {
+        if (dc->reservations[i].timer == timer) 
+			return &dc->reservations[i];
+    }
+    return NULL;
+}
+
+/**
+ * Waits for the specified duration, checking for cancellation between seconds.
+ * Releases the Data Center mutex while sleeping.
+ *
+ * @param timer Pointer to the reservation timer.
+ * @param seconds Number of seconds to wait.
+ * @return true if all requested seconds passed, or false if the timer was cancelled
+ * @pre The caller holds the Data Center mutex.
+ * @post The caller still holds the Data Center mutex.
+ */
+static bool sleep_timer_locked(ReservationTimer *timer, unsigned int seconds) {
+    DataCenter *dc = timer->dc;
+    while (seconds > 0 && !timer->cancelled) {
+        pthread_mutex_unlock(&dc->mutex);
+        unsigned int remaining = 1;
+        while (remaining > 0) 
+			remaining = sleep(remaining);
+        pthread_mutex_lock(&dc->mutex);
+        seconds--;
+    }
+    return !timer->cancelled;
+}
+
+/**
+ * Waits for the reservation timeout and sends SIGTERM to its VM processes.
+ * Sends SIGKILL to any remaining VM processes after a two-second grace period.
+ *
+ * @param arg Pointer to the reservation timer owned by this thread.
+ * @return NULL when the timer thread finishes.
+ */
+static void *timeout_wait_thread(void *arg) {
+    ReservationTimer *timer = arg;
+    DataCenter *dc = timer->dc;
+    pthread_mutex_lock(&dc->mutex);
+    if (sleep_timer_locked(timer, timer->seconds)) {
+        Reservation *res = find_timer_reservation(dc, timer);
+         if (res != NULL && signal_running_vms(res, SIGTERM)) {
+            res->timed_out = 1;            
+			bool two_seconds_passed = sleep_timer_locked(timer, 2);
+            res = find_timer_reservation(dc, timer);
+            if (two_seconds_passed && res != NULL) {
+                signal_running_vms(res, SIGKILL);
+            }
+        }
+        if (res != NULL) res->timer = NULL;
+    }
+    free(timer);
+    dc->active_timers--;
+    pthread_cond_signal(&dc->child_cond);
+    pthread_mutex_unlock(&dc->mutex);
+    return NULL;
+}
+
+/**
+ * Creates a detached thread to track the reservation timeout.
+ * The thread waits for dc->mutex before counting, giving the caller
+ * time to finish registering the timer.
+ *
+ * @param dc Pointer to the Data Center containing the reservation.
+ * @param res Pointer to the reservation whose timeout will be tracked.
+ * @return 0 on success, or 1 if allocation or thread creation fails.
+ * @pre The caller holds dc->mutex.
+ */
+static int start_timer(DataCenter *dc, Reservation *res) {
+    ReservationTimer *timer = malloc(sizeof(*timer));
+    if (timer == NULL) return 1;
+    timer->dc = dc;
+    timer->seconds = res->timeout_seconds;
+    timer->cancelled = false;
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, timeout_wait_thread, timer) != 0) {
+        free(timer);
+        return 1;
+    }
+    pthread_detach(thread);
+    res->timer = timer;
+    dc->active_timers++;
+    return 0;
 }
 
 
-void spawn_vm_child(VM *vm, const char *reservation_id, size_t num_servers, size_t local_cores) {
+void spawn_vm_child(VM *vm, const char *reservation_id) {
 	char vm_dir[MAX_PATH_SIZE];
 	int written = snprintf(vm_dir, sizeof(vm_dir), "/tmp/CloudIST-13/%s/%s", reservation_id, vm->id);
 	if (written < 0 || (size_t)written >= sizeof(vm_dir)) {
@@ -254,49 +366,31 @@ void spawn_vm_child(VM *vm, const char *reservation_id, size_t num_servers, size
         perror("setrlimit");
         _exit(1);
     }
-    // Converte a fração de CPU reservada pela VM numa percentagem dos cores locais
-	double cpu_percentage = 100.0 * vm->type->required.cpu * (double)local_cores / (vm->server->total.cpu * (double)num_servers);
-    long cpu_limit_value = lround(cpu_percentage);
-    long max_cpu_limit = 100 * (long)local_cores;
-    if (cpu_limit_value < 1) cpu_limit_value = 1;
-    if (cpu_limit_value > max_cpu_limit) cpu_limit_value = max_cpu_limit;
-    char cpu_limit[MAX_STRING_SIZE];
-    snprintf(cpu_limit, sizeof(cpu_limit), "%ld", cpu_limit_value);
-    execlp("cpulimit", "cpulimit", "-q", "-f", "-l", cpu_limit, "--", vm->type->exec_path, (char *)NULL);
+    const char *exec_path = vm->type->exec_path;
+	execlp(exec_path, exec_path, (char *)NULL);
     perror("execlp");
     _exit(1);
 }
 
 
-
-
 // Lança os processos das VMs e inicia a contagem quando todos os forks têm sucesso.
 int spawn_all_vms(DataCenter *dc, Reservation *res) {
-
-
-    for (size_t i = 0; i < res->num_vms; i++) {
+	size_t i;
+	for (i = 0; i < res->num_vms; i++) {
 		VM *vm = res->vms[i];
 		pid_t pid = fork();
-        pthread_t timeout_thread;
-        res->timed_out = 0;
-		if(pthread_create(&timeout_thread,NULL, timeout_wait_thread, &res)==0){
-			pthread_detach(timeout_thread);
-		}
-        if (pid < 0) {
-            pthread_mutex_lock(&dc->output_mutex);
-			perror("fork");
-			pthread_mutex_unlock(&dc->output_mutex);
-            return 1;
-        }
-        if (pid == 0) spawn_vm_child(vm, res->id, dc->num_servers, dc->local_cores);
+        if (pid < 0) break;
+		if (pid == 0) spawn_vm_child(vm, res->id);
         vm->pid = pid;
         vm->state = VM_STATE_RUNNING;
-
+		res->running_vms++;
         dc->active_children++;
-        pthread_cond_signal(&dc->child_cond);
 	}
-	return 0;
-
+	if (res->running_vms > 0) pthread_cond_signal(&dc->child_cond);
+	if (i == res->num_vms && start_timer(dc, res) == 0) return 0;
+	// Se o arranque falhar, termina os filhos que chegaram a ser criados.
+	signal_running_vms(res, SIGKILL);
+	return 1;
 }
 
 
@@ -329,109 +423,70 @@ static void release_finished_vm(Reservation *res, size_t index) {
 
 
 /**
- * Sends a signal to the cpulimit processes still tracked by a reservation.
+ * Updates the reservation after waitpid() collects a VM process.
+ * Releases the VM's resources. If it was the last VM, cancels any active
+ * timer, removes the reservation, and sends SIGUSR1 to the client if
+ * the reservation timed out and the client is still connected.
  *
- * @param res Pointer to the reservation whose processes are signalled.
- * @param sig Signal to send.
- * @return true if at least one signal was sent successfully.
+ * @param dc Pointer to the Data Center containing the reservations.
+ * @param pid PID of the VM process collected by waitpid().
+ * @pre The caller holds dc->mutex and the write lock on dc->state_lock.
  */
-static bool signal_running_vms(Reservation *res, int sig) {
-    bool sent = false;
-    for (size_t i = 0; i < res->num_vms; i++) {
-        if (res->vms[i]->pid > 0 ){
-            if(kill(res->vms[i]->pid, sig) == 0)
-            sent = true;
-        }
-    }
-    return sent;
-}
-
-
-/**
- * Handles the end of the reservation timeout or the two-second grace period.
- * If the timer fails, terminates the remaining cpulimit processes.
- *
- * @param dc Pointer to the data center.
- * @param res Pointer to the reservation associated with the timer.
- * @param status Wait status of the timer process, set by waitpid().
- */
-static void timer_finished(DataCenter *dc, Reservation *res) {
-    if (res->timed_out==1){
-        res->terminate_client = signal_running_vms(res,SIGTERM);
-    }
-    if (res->timed_out == 1 && res -> terminate_client) {
-        pthread_t timeout_thread;
-        res->timeout_seconds=2;
-        if(pthread_create(&timeout_thread,NULL, timeout_wait_thread, res)==0){
-			pthread_detach(timeout_thread);
-		}
-    }
-    if(res->timed_out == 2 && res -> terminate_client){
-        signal_running_vms(res,SIGKILL);
-    }
-}
-
-
-/**
- * Handles the exit of a timer or a cpulimit process. When the last cpulimit
- * exits, releases the reservation and notifies the client if it timed out.
- *
- * @param dc Pointer to the data center.
- * @param pid PID of the child process collected by waitpid().
- * @param status Wait status of the child process, set by waitpid().
- */
-static void handle_child_exit (DataCenter *dc, pid_t pid, int status) {
+static void handle_child_exit (DataCenter *dc, pid_t pid) {
     for (size_t i = 0; i < dc->num_reservations; i++) {
         Reservation *res = &dc->reservations[i];
-        if(res->timed_out==0){
-            continue;
-        }
-        timer_finished(dc,res);
         for (size_t j = 0; j < res->num_vms; j++) {
-            VM *vm = res->vms[j];
-			if (vm->pid != pid) continue;
+			if (res->vms[j]->pid != pid) continue;
             res->running_vms--;
             if (res->running_vms > 0) {
                 release_finished_vm(res, j);
                 return;
             }
-            
-            pid_t owner = 0;
-            if (res->timed_out) {
-                owner = res->client_pid;
-            }
-            // O último cpulimit terminou. Envia SIGKILL ao temporizador
-            // que ainda estiver registado para o recolher sem esperar pelo prazo.
+			// A última VM terminou. Cancela o temporizador se ainda estiver ativo.
+			if (res->timer != NULL) res->timer->cancelled = true;
+			// Se a reserva expirou, guarda o PID do cliente antes de a remover.
+			pid_t owner = 0;
+			if (res->timed_out) {
+    			owner = res->client_pid;
+			}
             reservation_destroy(dc, res);
+			// O valor 0 indica que não há cliente a avisar. O PID 1 pertence ao init.
             if (owner > 1) kill(owner, SIGUSR1);
             return;
         }
     }
 }
 
-// Função executada por uma thread responsável por esperar pela terminação
-// dos processos filhos das VMs e libertar os respetivos recursos.
+/**
+ * Waits for VM processes to exit and updates their reservations.
+ *
+ * @param arg Pointer to the Data Center shared by the server threads.
+ * @return NULL on shutdown or if waitpid() fails with an unexpected error.
+ */
 void *vm_wait_thread(void *arg) {
-    DataCenter *dc = (DataCenter *)arg;
+    DataCenter *dc = arg;
     while (1) {
+		// Espera até haver filhos para recolher ou o servidor encerrar.
         pthread_mutex_lock(&dc->mutex);
-        // Enquanto não existirem filhos ativos e o programa não estiver a encerrar, a thread fica à espera.
         while (dc->active_children == 0 && !dc->shutting_down) {
-			// Adormece a thread, libertando temporariamente o mutex.
-            // Quando for acordada, volta a adquirir o mutex antes de continuar a execução.
             pthread_cond_wait(&dc->child_cond, &dc->mutex);
 		}
+		// Durante o encerramento, só termina depois de recolher todos os filhos.
 		bool done = dc->shutting_down && dc->active_children == 0;
         pthread_mutex_unlock(&dc->mutex);
         if (done) return NULL;
-		int status;
-        // Espera pela saída de um filho com os locks libertos, para as workers poderem progredir
-        pid_t pid = waitpid(-1, &status, 0);
-        if (pid <= 0) continue;
+		// Espera pela saída de qualquer filho com os locks libertos.
+		pid_t pid = waitpid(-1, NULL, 0);
+		if (pid == -1) {
+			if (errno == EINTR) continue;
+			perror("waitpid");
+			return NULL;
+		}
+		// Atualiza as reservas e os contadores sob os locks do servidor.
 		pthread_rwlock_wrlock(&dc->state_lock);
 		pthread_mutex_lock(&dc->mutex);
 		dc->active_children--;
-		handle_child_exit(dc, pid, status);
+		handle_child_exit(dc, pid);
 		pthread_mutex_unlock(&dc->mutex);
 		pthread_rwlock_unlock(&dc->state_lock);
     }

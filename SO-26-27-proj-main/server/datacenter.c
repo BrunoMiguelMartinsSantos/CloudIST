@@ -10,13 +10,12 @@
 void datacenter_init(DataCenter *dc) {
   dc->servers = NULL;
   dc->num_servers = 0;
-  dc->local_cores = 0;
   dc->num_vm_types = 0;
   dc->num_reservations = 0;
   dc->configured = 0;
   dc->active_children = 0;
+  dc->active_timers = 0;
   dc->shutting_down = 0;
-  dc->highest_fifo_fd = STDERR_FILENO; // Começa no último descritor padrão e atualiza o máximo à medida que abre os FIFOs e pipes.
   pthread_mutex_init(&dc->mutex, NULL);
   pthread_cond_init(&dc->child_cond, NULL);
   pthread_rwlock_init(&dc->state_lock, NULL);

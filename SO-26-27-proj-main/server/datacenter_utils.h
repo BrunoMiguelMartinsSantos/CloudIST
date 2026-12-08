@@ -73,15 +73,13 @@ void reservation_destroy(DataCenter *dc, Reservation *reservation);
 
 /**
  * Runs in the child process after fork(). Sets memory and file size limits
- * and launches the VM's executable through cpulimit.
+ * and launches the VM's executable.
  * Never returns. On failure, calls _exit(1).
  *
  * @param vm Pointer to the VM being spawned.
  * @param reservation_id Reservation ID used to locate the VM's working directory.
- * @param num_servers Number of servers configured in CloudIST.
- * @param local_cores Number of local CPU cores assigned to CloudIST.
  */
-void spawn_vm_child(VM *vm, const char *reservation_id, size_t num_servers, size_t local_cores);
+void spawn_vm_child(VM *vm, const char *reservation_id);
 
 /**
  * Forks one child per VM in the reservation, calling spawn_vm_child()
@@ -95,7 +93,13 @@ void spawn_vm_child(VM *vm, const char *reservation_id, size_t num_servers, size
 // Cria um processo filho por cada VM na reserva
 int spawn_all_vms(DataCenter *dc, Reservation *res);
 
-// A espera passa a ser feita exclusivamente pela nova thread
+/**
+ * Espera pela terminação das VMs com waitpid(), atualiza as reservas
+ * e liberta os recursos de cada VM recolhida.
+ *
+ * @param arg Ponteiro para o DataCenter partilhado pelo servidor.
+ * @return NULL quando o servidor encerra ou ocorre um erro de espera.
+ */
 void *vm_wait_thread(void *arg);
 
 /**
@@ -116,7 +120,5 @@ const char *vm_state_to_string(VMState state);
  * @return Static, human-readable string describing the state.
  */
 const char *res_state_to_string(ReservationState state);
-
-void *timeout_wait_thread(void *arg);
 
 #endif // DATACENTER_UTILS__H

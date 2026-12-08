@@ -69,26 +69,6 @@ int init_request_buffer(RequestBuffer *buffer, size_t max_clients) {
 
 
 /**
- * Opens the FIFO and updates the highest descriptor while holding the mutex.
- * A child created between these two steps could inherit the FIFO and leave it open.
- *
- * @param dc Data center that tracks the highest descriptor.
- * @param path Path to the FIFO.
- * @param flags Access flags passed to open().
- * @return The open descriptor, or -1 on failure.
- */
-int open_server_fifo(DataCenter *dc, const char *path, int flags) {
-    pthread_mutex_lock(&dc->mutex);
-    int fd = open(path, flags);
-    if (fd > dc->highest_fifo_fd) {
-        dc->highest_fifo_fd = fd;
-    }
-    pthread_mutex_unlock(&dc->mutex);
-    return fd;
-}
-
-
-/**
  * Serves a client session through its request and response FIFOs.
  *
  * @param dc Data center shared by the workers.
@@ -97,25 +77,25 @@ int open_server_fifo(DataCenter *dc, const char *path, int flags) {
 void process_client(DataCenter *dc, const ConnectRequest *request) {
 	// Abre temporariamente cada FIFO com O_RDWR para que o open() definitivo
 	// não bloqueie à espera de que o cliente abra a extremidade oposta.
-	int temporary_fd = open_server_fifo(dc, request->request_path, O_RDWR);
+	int temporary_fd = open(request->request_path, O_RDWR | O_CLOEXEC);
 	if (temporary_fd == -1) {
 		return;
 	}
 	
-	int request_fd = open_server_fifo(dc, request->request_path, O_RDONLY);
+	int request_fd = open(request->request_path, O_RDONLY | O_CLOEXEC);
 	if (request_fd == -1) {
 		perror(request->request_path);
 		close(temporary_fd);
 		return;
 	}
 	close(temporary_fd);
-	temporary_fd = open_server_fifo(dc, request->response_path, O_RDWR);
+	temporary_fd = open(request->response_path, O_RDWR | O_CLOEXEC);
 	if (temporary_fd == -1) {
 		close(request_fd);
 		return;
 	}
 	
-	int response_fd = open_server_fifo(dc, request->response_path, O_WRONLY);
+	int response_fd = open(request->response_path, O_WRONLY | O_CLOEXEC);
 	if (response_fd == -1) {
 		perror(request->response_path);
 		close(temporary_fd);
@@ -201,7 +181,7 @@ void process_client(DataCenter *dc, const ConnectRequest *request) {
 				}
 				pthread_rwlock_rdlock(&dc->state_lock);
 				pthread_mutex_lock(&dc->mutex);
-				result = datacenter_execute(dc, id);
+				result = datacenter_execute(dc, id) != 0;
 				pthread_mutex_unlock(&dc->mutex);
 				pthread_rwlock_unlock(&dc->state_lock);
 
@@ -253,7 +233,7 @@ void process_client(DataCenter *dc, const ConnectRequest *request) {
 	// Este bloco corre tanto após DISCONNECT como após uma saída abrupta.
 	if (pending_reservation_id[0] != '\0') {
 		pthread_rwlock_wrlock(&dc->state_lock);
-
+		pthread_mutex_lock(&dc->mutex);
 		for (size_t i = 0; i < dc->num_reservations; i++) {
 			Reservation *res = &dc->reservations[i];
 			if (res->client_pid == request->client_pid && strcmp(res->id, pending_reservation_id) == 0) {
@@ -265,6 +245,7 @@ void process_client(DataCenter *dc, const ConnectRequest *request) {
 				break;
 			}
     	}
+		pthread_mutex_unlock(&dc->mutex);
 		pthread_rwlock_unlock(&dc->state_lock);
 	}
 	close(request_fd);
@@ -354,8 +335,6 @@ int main(int argc, char **argv){
 		return 1;
 	}
 
-	dc.local_cores = local_cores;
-
 	if (mkfifo(register_fifo, S_IRUSR | S_IWUSR) == -1) {
     	perror("mkfifo");
     	return 1;
@@ -398,7 +377,7 @@ int main(int argc, char **argv){
 	if (status == 0) {
 		// Mantém uma ponta de escrita aberta para continuar a aceitar ligações
 		// quando o último cliente fecha o FIFO de registo.
-		register_fd = open_server_fifo(&dc, register_fifo, O_RDWR);
+		register_fd = open(register_fifo, O_RDWR | O_CLOEXEC);
 		if (register_fd == -1) {
 			perror("open");
 			unlink(register_fifo);
@@ -448,6 +427,11 @@ int main(int argc, char **argv){
         pthread_mutex_unlock(&dc.mutex);
         pthread_join(wait_thread, NULL);
     }
+	pthread_mutex_lock(&dc.mutex);
+	while (dc.active_timers > 0) {
+		pthread_cond_wait(&dc.child_cond, &dc.mutex);
+	}
+	pthread_mutex_unlock(&dc.mutex);
     if (register_fd != -1) {
         close(register_fd);
     }

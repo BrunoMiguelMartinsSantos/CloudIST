@@ -13,7 +13,6 @@
 typedef struct DataCenter {
 	Server *servers;			     // List of Servers.
 	size_t num_servers;              // Number of Servers.
-    size_t local_cores;
 	VMType vm_types[MAX_VM_TYPES];
     size_t num_vm_types;
 
@@ -24,8 +23,8 @@ typedef struct DataCenter {
     pthread_mutex_t mutex;
     pthread_cond_t child_cond;
     size_t active_children;
+    size_t active_timers;  // Número de threads temporizadoras que ainda não terminaram.
     int shutting_down;
-    int highest_fifo_fd; // Maior descritor registado, usado para fechar os descritores herdados pelos filhos.
     pthread_rwlock_t state_lock;
     pthread_mutex_t output_mutex;
 } DataCenter;
