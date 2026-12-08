@@ -201,7 +201,7 @@ void process_client(DataCenter *dc, const ConnectRequest *request) {
 				}
 				pthread_rwlock_rdlock(&dc->state_lock);
 				pthread_mutex_lock(&dc->mutex);
-				result = datacenter_execute(dc, id) != 0;
+				result = datacenter_execute(dc, id);
 				pthread_mutex_unlock(&dc->mutex);
 				pthread_rwlock_unlock(&dc->state_lock);
 

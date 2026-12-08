@@ -218,6 +218,16 @@ void reservation_destroy(DataCenter *dc, Reservation *reservation) {
 }
 
 
+
+
+void *timeout_wait_thread(void *arg){
+   Reservation *res = arg;
+   sleep(res->timeout_seconds);
+   res->timed_out++;
+   signal_running_vms(res,SIGTERM);
+}
+
+
 void spawn_vm_child(VM *vm, const char *reservation_id, size_t num_servers, size_t local_cores) {
 	char vm_dir[MAX_PATH_SIZE];
 	int written = snprintf(vm_dir, sizeof(vm_dir), "/tmp/CloudIST-13/%s/%s", reservation_id, vm->id);
@@ -258,94 +268,35 @@ void spawn_vm_child(VM *vm, const char *reservation_id, size_t num_servers, size
 }
 
 
-/**
- * Closes the server descriptors inherited by a child process.
- *
- * @param highest_fifo_fd Highest descriptor number to check.
- * @param keep_fd Descriptor to preserve in addition to standard input,
- *                output and error. Use -1 to preserve only those three.
- */
-static void close_server_fds(int highest_fifo_fd, int keep_fd) {
-    for (int fd = highest_fifo_fd; fd > STDERR_FILENO; fd--) {
-        if (fd != keep_fd) close(fd);
-    }
-}
 
-
-/**
- * Starts a timer that reports expiry by exiting successfully.
- *
- * @param dc Pointer to the data center that tracks the timer process.
- * @param seconds Number of seconds to wait.
- * @param start_fd Pipe descriptor used to wait for the startup byte.
- *                 Use -1 to start counting immediately.
- * @return The timer PID on success, or -1 if fork() fails.
- */
-static pid_t start_timer(DataCenter *dc, unsigned int seconds, int start_fd) {
-    pid_t pid = fork();
-    if (pid == 0) {
-        close_server_fds(dc->highest_fifo_fd, start_fd);
-        if (start_fd >= 0) {
-            char start;
-            if (read(start_fd, &start, 1) != 1) _exit(1);
-            close(start_fd);
-        }
-        sleep(seconds);
-        _exit(0);
-    }
-    if (pid > 0) {
-        dc->active_children++;
-        pthread_cond_signal(&dc->child_cond);
-    }
-    return pid;
-}
 
 // Lança os processos das VMs e inicia a contagem quando todos os forks têm sucesso.
 int spawn_all_vms(DataCenter *dc, Reservation *res) {
-    int start_pipe[2];
-    if (pipe(start_pipe) == -1) return 1;
-    // Inclui as duas pontas do pipe no intervalo de descritores a fechar nos filhos.
-    for (size_t i = 0; i < 2; i++) {
-        if (start_pipe[i] > dc->highest_fifo_fd) {
-            dc->highest_fifo_fd = start_pipe[i];
+
+
+    for (size_t i = 0; i < res->num_vms; i++) {
+		VM *vm = res->vms[i];
+		pid_t pid = fork();
+        pthread_t timeout_thread;
+        res->timed_out = 0;
+		if(pthread_create(&timeout_thread,NULL, timeout_wait_thread, &res)==0){
+			pthread_detach(timeout_thread);
+		}
+        if (pid < 0) {
+            pthread_mutex_lock(&dc->output_mutex);
+			perror("fork");
+			pthread_mutex_unlock(&dc->output_mutex);
+            return 1;
         }
-    }
-
-    pid_t timer = start_timer(dc, res->timeout_seconds, start_pipe[0]);
-    close(start_pipe[0]);
-
-    if (timer == -1) {
-        close(start_pipe[1]);
-        return 1;
-    }
-
-    res->timer_pid = timer;
-
-    size_t i;
-    for (i = 0; i < res->num_vms; i++) {
-        VM *vm = res->vms[i];
-        pid_t pid = fork();
-        if (pid == -1) break;
-
-        if (pid == 0) {
-            close_server_fds(dc->highest_fifo_fd, -1);
-            spawn_vm_child(vm, res->id, dc->num_servers, dc->local_cores);
-        }
-        // Este PID passa a identificar o cpulimit quando o filho executa execlp()
+        if (pid == 0) spawn_vm_child(vm, res->id, dc->num_servers, dc->local_cores);
         vm->pid = pid;
         vm->state = VM_STATE_RUNNING;
-        res->running_vms++;
-        dc->active_children++;
-	}
-    // Envia a ordem de arranque só se todos os forks tiverem sucesso.
-    // Se algum falhar, o fecho do pipe faz o temporizador ler EOF.
-    int result = 1;
-    if (i == res->num_vms && write(start_pipe[1], "A", 1) == 1) {
-        result = 0;
-    }
 
-    close(start_pipe[1]);
-    return result;
+        dc->active_children++;
+        pthread_cond_signal(&dc->child_cond);
+	}
+	return 0;
+
 }
 
 
@@ -387,7 +338,8 @@ static void release_finished_vm(Reservation *res, size_t index) {
 static bool signal_running_vms(Reservation *res, int sig) {
     bool sent = false;
     for (size_t i = 0; i < res->num_vms; i++) {
-        if (res->vms[i]->pid > 0 && kill(res->vms[i]->pid, sig) == 0) {
+        if (res->vms[i]->pid > 0 ){
+            if(kill(res->vms[i]->pid, sig) == 0)
             sent = true;
         }
     }
@@ -403,21 +355,19 @@ static bool signal_running_vms(Reservation *res, int sig) {
  * @param res Pointer to the reservation associated with the timer.
  * @param status Wait status of the timer process, set by waitpid().
  */
-static void timer_finished(DataCenter *dc, Reservation *res, int status) {
-    res->timer_pid = 0;
-    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0 || res->timed_out) {
-        signal_running_vms(res, SIGKILL);
-        return;
+static void timer_finished(DataCenter *dc, Reservation *res) {
+    if (res->timed_out==1){
+        res->terminate_client = signal_running_vms(res,SIGTERM);
     }
-    if (!signal_running_vms(res, SIGTERM)) return;
-    res->timed_out = 1;
-
-    pid_t timer = start_timer(dc, 2, -1);
-    if (timer > 0) {
-        res->timer_pid = timer;
-    } else {
-        sleep(2);
-        signal_running_vms(res, SIGKILL);
+    if (res->timed_out == 1 && res -> terminate_client) {
+        pthread_t timeout_thread;
+        res->timeout_seconds=2;
+        if(pthread_create(&timeout_thread,NULL, timeout_wait_thread, res)==0){
+			pthread_detach(timeout_thread);
+		}
+    }
+    if(res->timed_out == 2 && res -> terminate_client){
+        signal_running_vms(res,SIGKILL);
     }
 }
 
@@ -433,12 +383,10 @@ static void timer_finished(DataCenter *dc, Reservation *res, int status) {
 static void handle_child_exit (DataCenter *dc, pid_t pid, int status) {
     for (size_t i = 0; i < dc->num_reservations; i++) {
         Reservation *res = &dc->reservations[i];
-
-        if (res->timer_pid == pid) {
-            timer_finished(dc, res, status);
-            return;
+        if(res->timed_out==0){
+            continue;
         }
-
+        timer_finished(dc,res);
         for (size_t j = 0; j < res->num_vms; j++) {
             VM *vm = res->vms[j];
 			if (vm->pid != pid) continue;
@@ -447,15 +395,13 @@ static void handle_child_exit (DataCenter *dc, pid_t pid, int status) {
                 release_finished_vm(res, j);
                 return;
             }
+            
             pid_t owner = 0;
             if (res->timed_out) {
                 owner = res->client_pid;
             }
             // O último cpulimit terminou. Envia SIGKILL ao temporizador
             // que ainda estiver registado para o recolher sem esperar pelo prazo.
-            if (res->timer_pid > 0) {
-                kill(res->timer_pid, SIGKILL);
-            }
             reservation_destroy(dc, res);
             if (owner > 1) kill(owner, SIGUSR1);
             return;

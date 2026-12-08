@@ -67,8 +67,8 @@ typedef struct Reservation {
     size_t running_vms;                           
     unsigned int timeout_seconds;                   // Tempo máximo de execução contado a partir do arranque.
     pid_t client_pid;                               // PID do cliente a avisar com SIGUSR1. Vale 0 após a desconexão.
-    pid_t timer_pid;                                // PID do temporizador ativo, seja o do timeout ou o da tolerância
-    int timed_out;                                  // Indica que o prazo expirou e já foi enviado SIGTERM.
+    int timed_out;                                  // Indica que o prazo expirou.
+    int terminate_client;                           // Indica se é para terminar o cliente.
     ReservationState state;                         // State of the reservation.
 } Reservation;
 

@@ -117,4 +117,6 @@ const char *vm_state_to_string(VMState state);
  */
 const char *res_state_to_string(ReservationState state);
 
+void *timeout_wait_thread(void *arg);
+
 #endif // DATACENTER_UTILS__H
