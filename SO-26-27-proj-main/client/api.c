@@ -313,9 +313,6 @@ int send_command(ParsedCommand *cmd) {
         case CMD_LIST:
             if (cloudIst_list_vms()) {
                 fprintf(stderr, "Failed to list VMs.\n");
-            } else {
-                printf("show list");
-            }
             break;
 
         case CMD_WAIT:
