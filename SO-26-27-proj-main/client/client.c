@@ -92,7 +92,7 @@ void run_commands(int fd) {
             fflush(stdout);
         }
 
-    while (!end_client) {
+    while (1) {
         if (fd == STDIN_FILENO) {
             printf("> ");
             fflush(stdout);
