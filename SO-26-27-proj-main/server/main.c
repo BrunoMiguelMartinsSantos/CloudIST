@@ -77,25 +77,24 @@ int init_request_buffer(RequestBuffer *buffer, size_t max_clients) {
 void process_client(DataCenter *dc, const ConnectRequest *request) {
 	// Abre temporariamente cada FIFO com O_RDWR para que o open() definitivo
 	// não bloqueie à espera de que o cliente abra a extremidade oposta.
-	int temporary_fd = open(request->request_path, O_RDWR | O_CLOEXEC);
+	int temporary_fd = open(request->request_path, O_RDWR);
 	if (temporary_fd == -1) {
 		return;
 	}
-	
-	int request_fd = open(request->request_path, O_RDONLY | O_CLOEXEC);
+	int request_fd = open(request->request_path, O_RDONLY);
 	if (request_fd == -1) {
 		perror(request->request_path);
 		close(temporary_fd);
 		return;
 	}
 	close(temporary_fd);
-	temporary_fd = open(request->response_path, O_RDWR | O_CLOEXEC);
+	temporary_fd = open(request->response_path, O_RDWR);
 	if (temporary_fd == -1) {
 		close(request_fd);
 		return;
 	}
 	
-	int response_fd = open(request->response_path, O_WRONLY | O_CLOEXEC);
+	int response_fd = open(request->response_path, O_WRONLY);
 	if (response_fd == -1) {
 		perror(request->response_path);
 		close(temporary_fd);
@@ -377,7 +376,7 @@ int main(int argc, char **argv){
 	if (status == 0) {
 		// Mantém uma ponta de escrita aberta para continuar a aceitar ligações
 		// quando o último cliente fecha o FIFO de registo.
-		register_fd = open(register_fifo, O_RDWR | O_CLOEXEC);
+		register_fd = open(register_fifo, O_RDWR);
 		if (register_fd == -1) {
 			perror("open");
 			unlink(register_fifo);
@@ -429,6 +428,8 @@ int main(int argc, char **argv){
     }
 	pthread_mutex_lock(&dc.mutex);
 	while (dc.active_timers > 0) {
+		// Liberta o mutex enquanto espera pelo aviso de que um temporizador terminou.
+		// Ao acordar, volta a adquirir o mutex para verificar active_timers.
 		pthread_cond_wait(&dc.child_cond, &dc.mutex);
 	}
 	pthread_mutex_unlock(&dc.mutex);

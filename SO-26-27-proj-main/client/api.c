@@ -18,18 +18,6 @@ static int response_fd = -1;
 static char request_path[MAX_PIPE_PATH_LENGTH];
 static char response_path[MAX_PIPE_PATH_LENGTH];
 
-// Ao receber SIGUSR1, avisa o cliente do timeout e remove os FIFOs antes de sair.
-void cloudIst_handle_sigusr1(int sig) {
-    if (sig != SIGUSR1) return;
-    const char message[] = "Erro: recebido SIGUSR1. A desligar.\n";
-    write(STDERR_FILENO, message, sizeof(message) - 1);
-    if (request_path[0] != '\0') {
-        unlink(request_path);
-        unlink(response_path);
-    }
-    _exit(1);
-}
-
 
 void pretty_print_cloud_specs(size_t num_servers, size_t ram, size_t disk, double cpus) {
     printf("╔══════════════════════════════════════════╗\n");

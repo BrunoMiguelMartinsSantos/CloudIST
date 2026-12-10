@@ -260,25 +260,26 @@ static Reservation *find_timer_reservation(DataCenter *dc, const ReservationTime
 }
 
 /**
- * Waits for the specified duration, checking for cancellation between seconds.
- * Releases the Data Center mutex while sleeping.
+ * Waits for the specified duration, checking for cancellation before and
+ * after sleeping. Releases the Data Center mutex during the wait.
  *
  * @param timer Pointer to the reservation timer.
- * @param seconds Number of seconds to wait.
- * @return true if all requested seconds passed, or false if the timer was cancelled
+ * @param seconds Number of seconds to sleep.
+ * @return true if the timer is still active, or false if it was cancelled.
  * @pre The caller holds the Data Center mutex.
- * @post The caller still holds the Data Center mutex.
+ * @post The caller holds the Data Center mutex.
  */
 static bool sleep_timer_locked(ReservationTimer *timer, unsigned int seconds) {
-    DataCenter *dc = timer->dc;
-    while (seconds > 0 && !timer->cancelled) {
-        pthread_mutex_unlock(&dc->mutex);
-        unsigned int remaining = 1;
-        while (remaining > 0) 
-			remaining = sleep(remaining);
-        pthread_mutex_lock(&dc->mutex);
-        seconds--;
+    // Se a reserva já terminou, salta a espera.
+    if (timer->cancelled) {
+        return false;
     }
+    DataCenter *dc = timer->dc;
+    // Liberta o mutex para que a thread de recolha possa cancelar o temporizador.
+    pthread_mutex_unlock(&dc->mutex);
+    sleep(seconds);
+    pthread_mutex_lock(&dc->mutex);
+    // Ao acordar, verifica se a última VM terminou durante a espera.
     return !timer->cancelled;
 }
 
@@ -387,6 +388,7 @@ int spawn_all_vms(DataCenter *dc, Reservation *res) {
         dc->active_children++;
 	}
 	if (res->running_vms > 0) pthread_cond_signal(&dc->child_cond);
+	// Só inicia o temporizador depois de todos os fork() terem sucesso.
 	if (i == res->num_vms && start_timer(dc, res) == 0) return 0;
 	// Se o arranque falhar, termina os filhos que chegaram a ser criados.
 	signal_running_vms(res, SIGKILL);
@@ -478,7 +480,6 @@ void *vm_wait_thread(void *arg) {
 		// Espera pela saída de qualquer filho com os locks libertos.
 		pid_t pid = waitpid(-1, NULL, 0);
 		if (pid == -1) {
-			if (errno == EINTR) continue;
 			perror("waitpid");
 			return NULL;
 		}

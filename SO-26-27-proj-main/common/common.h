@@ -83,8 +83,9 @@ typedef enum {
   NOOP = 7
 } Opcode;
 
-
-typedef struct {
+// O atributo packed remove os bytes extra que o compilador inseriria para
+// alinhar os campos. Assim, o FIFO recebe apenas os bytes previstos no protocolo.
+typedef struct __attribute__((packed)) {
     char opcode;
     char request_path[MAX_PIPE_PATH_LENGTH];
     char response_path[MAX_PIPE_PATH_LENGTH];
@@ -95,7 +96,7 @@ typedef struct {
 // Resposta ao CONNECT enviada pelo servidor no FIFO de respostas.
 // Se result for 0, a ligação foi aceite e os restantes campos indicam
 // o número de servidores e os recursos disponíveis por servidor.
-typedef struct {
+typedef struct __attribute__((packed)) {
     char result;
     size_t num_servers;
     size_t ram;
@@ -103,24 +104,24 @@ typedef struct {
     double cpus;
 } ConnectResponse;
 
-typedef struct{
+typedef struct __attribute__((packed)) {
     char vm_type_id[MAX_STRING_SIZE];
     size_t amount;
     size_t server_id;
 } ReserveRequestItems;
 
-typedef struct{
+typedef struct __attribute__((packed)) {
     char reservation_id[MAX_STRING_SIZE];
     size_t items_count;
     unsigned int timeout_seconds; // Prazo em segundos, indicado após o ID no comando R.
 } ReserveRequest;
 
-typedef struct {
+typedef struct __attribute__((packed)) {
     char result;
     size_t num_vms;
 } ListResponse;
 
-typedef struct {
+typedef struct __attribute__((packed)){
     char vm_id[44];
     char vm_type_id[MAX_STRING_SIZE];
     unsigned int client_id;

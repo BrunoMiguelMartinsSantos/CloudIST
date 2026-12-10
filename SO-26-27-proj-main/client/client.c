@@ -12,6 +12,15 @@
 
 void run_commands(int);
 
+int end_client = 0;
+
+static void handle_sigusr1(int sig) {
+    if (sig == SIGUSR1) {
+        end_client = 1;
+    }
+}
+
+
 int main(int argc, char **argv){
     if (argc != 5 && argc != 6) {
         fprintf(stderr, "Usage: %s <client_id> <request_pipe_path> <response_pipe_path> <register_pipe_path> [.conf_file]\n", argv[0]);
@@ -46,43 +55,33 @@ int main(int argc, char **argv){
         return 1;
     }
     client_id = (unsigned int) parsed_long;
-    
-    struct sigaction action = {0};
-    action.sa_handler = cloudIst_handle_sigusr1;
-    // Durante o handler, nenhum sinal adicional é bloqueado por esta máscara.
-    sigemptyset(&action.sa_mask);
-    // Regista o handler de SIGUSR1 antes de abrir a sessão.
-    // Ignora SIGPIPE para que uma escrita num FIFO sem leitores devolva EPIPE.
-    if (sigaction(SIGUSR1, &action, NULL) == -1 ||
+
+    if (signal(SIGUSR1, handle_sigusr1) == SIG_ERR ||
         signal(SIGPIPE, SIG_IGN) == SIG_ERR) {
         return 1;
     }
+
 
     if (cloudIst_connect(req_pipe_path, resp_pipe_path, register_pipe_path, client_id)) {
         return 1;
     }
 
     run_commands(input_fd);
-    // Bloqueia apenas SIGUSR1 enquanto a desconexão fecha e remove os FIFOs.
-    sigset_t mask;
-    sigemptyset(&mask);
-    sigaddset(&mask, SIGUSR1);
-    if (sigprocmask(SIG_BLOCK, &mask, NULL) == -1) return 1;
 
     int ret = 0;
 
     if (cloudIst_disconnect() != 0)
         ret = 1;
-
-    // Um SIGUSR1 recebido durante a desconexão pode agora ser entregue ao handler.
-    if (sigprocmask(SIG_UNBLOCK, &mask, NULL) == -1) ret = 1;
     
-    // Fecha o ficheiro de comandos quando o cliente o abriu.
-    if (input_fd != STDIN_FILENO && close(input_fd) == -1) {
+    if (close(input_fd) == -1) {
         perror("Error closing input file");
+        return 1;
+    }
+    if (end_client) {
+        fputs("Erro: recebido SIGUSR1. A desligar.\n", stderr);
         ret = 1;
     }
-
+    
     return ret;
 }
 
@@ -93,7 +92,7 @@ void run_commands(int fd) {
             fflush(stdout);
         }
 
-    while (1) {
+    while (!end_client) {
         if (fd == STDIN_FILENO) {
             printf("> ");
             fflush(stdout);
@@ -102,7 +101,7 @@ void run_commands(int fd) {
         ParsedCommand cmd = {0};
         parse_cmd(fd, &cmd);
 
-        if (cmd.type == EOC)
+        if (end_client || cmd.type == EOC)
             break;
         
         if (cmd.type == CMD_INVALID)
