@@ -361,7 +361,7 @@ int parse_define(int fd, VMType *vm){
     return 1;
   }
 
-  // Parse VM resourcws.
+  // Parse VM resources.
   if(parse_resources(fd, &tmp.required, &delimiter) != 0 || (delimiter != '\n' && delimiter != '\0')) {
     cleanup(fd, delimiter);
     return 1;

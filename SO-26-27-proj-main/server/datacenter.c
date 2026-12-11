@@ -125,7 +125,7 @@ static int reservation_uses_server(Reservation *reservation, size_t server_id) {
     return 0;
 }
 
-// Bloqueia apenas os servidores utilizados por esta reserva. São sempre bloqueados por ordem crescente para evitar deadlock.
+// Adquire os mutexes dos servidores usados pela reserva sempre na mesma ordem para evitar deadlocks.
 static void lock_reservation_servers(DataCenter *dc,Reservation *reservation) {
     for (size_t i = 0; i < dc->num_servers; i++) {
         if (reservation_uses_server(reservation,dc->servers[i].id)) {
@@ -136,8 +136,6 @@ static void lock_reservation_servers(DataCenter *dc,Reservation *reservation) {
 
 // Liberta os servidores bloqueados pela reserva.
 static void unlock_reservation_servers(DataCenter *dc,Reservation *reservation) {
-    // Liberta os mutexes dos servidores pela ordem inversa àquela em que foram bloqueados.
-    // Bloqueámos por ordem crescente para evitar deadlocks e libertámos por ordem inversa por organização.
     for (size_t i = dc->num_servers; i > 0; i--) {
         if (reservation_uses_server(reservation, dc->servers[i - 1].id)) {
             pthread_mutex_unlock(&dc->servers[i - 1].mutex);

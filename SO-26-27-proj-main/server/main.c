@@ -121,7 +121,6 @@ void process_client(DataCenter *dc, const ConnectRequest *request) {
                 break;
             }
 			case DEFINE: {
-				// O opcode já foi lido. Falta receber a definição da VM.
 				VMType vm_type;
 				if (read_all(request_fd, &vm_type, sizeof(VMType)) != 1) {
 					end_connection = true;
@@ -221,7 +220,7 @@ void process_client(DataCenter *dc, const ConnectRequest *request) {
 				}
 
 				free(items);
-				continue;  // O LIST já enviou a sua resposta completa.
+				continue;
 			}
         }
         if (!end_connection) {
@@ -407,7 +406,6 @@ int main(int argc, char **argv){
 	// Fecha a fila e acorda as workers para atenderem os pedidos pendentes antes de sair.
     pthread_mutex_lock(&buffer.mutex);
     buffer.closed = true;
-	// Acorda todas as workers à espera de pedidos para que verifiquem se a fila fechou.
     pthread_cond_broadcast(&buffer.can_consume);
     pthread_mutex_unlock(&buffer.mutex);
 

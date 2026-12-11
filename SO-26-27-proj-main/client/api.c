@@ -240,7 +240,6 @@ int cloudIst_reserve(Reservation reservation) {
             return 1;
         }
     }
-    // Depois de enviar todos os itens, espera pela resposta do servidor.
     char result;
     if (read_all(response_fd, &result, sizeof (char)) != 1 || result != 0) {
         return 1;
