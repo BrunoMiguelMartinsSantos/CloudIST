@@ -14,6 +14,13 @@ void run_commands(int);
 
 int end_client = 0;
 
+/**
+ * Sets end_client to 1 when the client receives SIGUSR1.
+ * A value of 0 lets the command loop continue.
+ * A value of 1 tells the loop to stop.
+ *
+ * @param sig Number of the signal received.
+ */
 static void handle_sigusr1(int sig) {
     if (sig == SIGUSR1) {
         end_client = 1;
@@ -78,7 +85,7 @@ int main(int argc, char **argv){
         return 1;
     }
     if (end_client) {
-        fputs("Erro: recebido SIGUSR1. A desligar.\n", stderr);
+        fprintf(stderr, "Erro: recebido SIGUSR1. A desligar.\n");
         ret = 1;
     }
     
@@ -92,7 +99,7 @@ void run_commands(int fd) {
             fflush(stdout);
         }
 
-    while (1) {
+    while (!end_client) {
         if (fd == STDIN_FILENO) {
             printf("> ");
             fflush(stdout);

@@ -82,15 +82,15 @@ void reservation_destroy(DataCenter *dc, Reservation *reservation);
 void spawn_vm_child(VM *vm, const char *reservation_id);
 
 /**
- * Forks one child per VM in the reservation, calling spawn_vm_child()
- * in each child and recording the pid/state in the parent.
+ * Forks one child per VM and records its PID and state in the parent.
+ * Starts the reservation timer after all fork() calls succeed.
+ * If startup fails, sends SIGKILL to the VM processes already created.
  *
- * @param res Pointer to the Reservation whose VMs should be spawned.
- *
- * @return 0 on success.
- * @return 1 if any fork() call fails.
+ * @param dc Data Center containing the reservation.
+ * @param res Reservation whose VMs will be launched.
+ * @return 0 on success, or 1 if a fork() call or timer startup fails.
+ * @pre The caller holds dc->mutex and a lock on dc->state_lock.
  */
-// Cria um processo filho por cada VM na reserva
 int spawn_all_vms(DataCenter *dc, Reservation *res);
 
 /**
@@ -98,7 +98,8 @@ int spawn_all_vms(DataCenter *dc, Reservation *res);
  * e liberta os recursos de cada VM recolhida.
  *
  * @param arg Ponteiro para o DataCenter partilhado pelo servidor.
- * @return NULL quando o servidor encerra ou ocorre um erro de espera.
+ * @return NULL quando o servidor está a encerrar e já não há filhos
+ * ativos, ou se waitpid() devolver um erro.
  */
 void *vm_wait_thread(void *arg);
 

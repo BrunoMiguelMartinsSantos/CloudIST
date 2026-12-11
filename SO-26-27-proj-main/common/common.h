@@ -5,7 +5,6 @@
 #include <pthread.h>
 #include "constants.h"
 #include "resources.h"
-#include <time.h>
 
 typedef struct VMType{
     char id[MAX_STRING_SIZE];        // Id of VM type. eg: "V1"
@@ -106,18 +105,18 @@ typedef struct __attribute__((packed)) {
 
 typedef struct __attribute__((packed)) {
     char vm_type_id[MAX_STRING_SIZE];
-    size_t amount;
+    size_t amount;      // Número de VMs deste tipo a reservar no servidor indicado.
     size_t server_id;
 } ReserveRequestItems;
 
 typedef struct __attribute__((packed)) {
     char reservation_id[MAX_STRING_SIZE];
     size_t items_count;
-    unsigned int timeout_seconds; // Prazo em segundos, indicado após o ID no comando R.
+    unsigned int timeout_seconds;   // Prazo em segundos, indicado após o ID no comando R.
 } ReserveRequest;
 
 typedef struct __attribute__((packed)) {
-    char result;
+    char result;        // 0 se o LIST foi bem-sucedido, diferente de 0 em caso de erro
     size_t num_vms;
 } ListResponse;
 

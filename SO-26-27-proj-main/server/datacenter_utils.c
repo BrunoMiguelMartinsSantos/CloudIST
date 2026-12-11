@@ -226,8 +226,9 @@ typedef struct ReservationTimer {
 
 
 /**
- * Sends a signal to the cpulimit processes still tracked by a reservation.
- *
+ * Attempts to send a signal to each VM process with a positive PID
+ * in the reservation.
+ * 
  * @param res Pointer to the reservation whose processes are signalled.
  * @param sig Signal to send.
  * @return true if at least one signal was sent successfully.
@@ -260,12 +261,12 @@ static Reservation *find_timer_reservation(DataCenter *dc, const ReservationTime
 }
 
 /**
- * Waits for the specified duration, checking for cancellation before and
- * after sleeping. Releases the Data Center mutex during the wait.
+ * Checks for cancellation before and after sleeping.
+ * Releases the Data Center mutex during the wait.
  *
  * @param timer Pointer to the reservation timer.
  * @param seconds Number of seconds to sleep.
- * @return true if the timer is still active, or false if it was cancelled.
+ * @return true if the timer was not cancelled, false otherwise.
  * @pre The caller holds the Data Center mutex.
  * @post The caller holds the Data Center mutex.
  */
@@ -278,8 +279,8 @@ static bool sleep_timer_locked(ReservationTimer *timer, unsigned int seconds) {
     // Liberta o mutex para que a thread de recolha possa cancelar o temporizador.
     pthread_mutex_unlock(&dc->mutex);
     sleep(seconds);
+	// Volta a adquirir o mutex antes de consultar a flag de cancelamento.
     pthread_mutex_lock(&dc->mutex);
-    // Ao acordar, verifica se a última VM terminou durante a espera.
     return !timer->cancelled;
 }
 
@@ -308,6 +309,7 @@ static void *timeout_wait_thread(void *arg) {
     }
     free(timer);
     dc->active_timers--;
+	// Avisa a main para voltar a verificar se ainda há temporizadores ativos
     pthread_cond_signal(&dc->child_cond);
     pthread_mutex_unlock(&dc->mutex);
     return NULL;
@@ -334,6 +336,7 @@ static int start_timer(DataCenter *dc, Reservation *res) {
         free(timer);
         return 1;
     }
+	// Liberta automaticamente os recursos da thread quando ela termina, sem pthread_join()
     pthread_detach(thread);
     res->timer = timer;
     dc->active_timers++;
@@ -387,6 +390,7 @@ int spawn_all_vms(DataCenter *dc, Reservation *res) {
 		res->running_vms++;
         dc->active_children++;
 	}
+	// Avisa a thread de recolha se foi criado pelo menos um processo filho.
 	if (res->running_vms > 0) pthread_cond_signal(&dc->child_cond);
 	// Só inicia o temporizador depois de todos os fork() terem sucesso.
 	if (i == res->num_vms && start_timer(dc, res) == 0) return 0;
@@ -460,10 +464,10 @@ static void handle_child_exit (DataCenter *dc, pid_t pid) {
 }
 
 /**
- * Waits for VM processes to exit and updates their reservations.
+ * Waits for VM processes to exit, collects them, and updates their reservations.
  *
  * @param arg Pointer to the Data Center shared by the server threads.
- * @return NULL on shutdown or if waitpid() fails with an unexpected error.
+ * @return NULL after all children are collected during shutdown, or if waitpid() fails.
  */
 void *vm_wait_thread(void *arg) {
     DataCenter *dc = arg;
@@ -483,7 +487,6 @@ void *vm_wait_thread(void *arg) {
 			perror("waitpid");
 			return NULL;
 		}
-		// Atualiza as reservas e os contadores sob os locks do servidor.
 		pthread_rwlock_wrlock(&dc->state_lock);
 		pthread_mutex_lock(&dc->mutex);
 		dc->active_children--;

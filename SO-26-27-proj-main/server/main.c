@@ -276,11 +276,9 @@ void *worker_consumer_thread(void *arg) {
         buffer->remove_index = (buffer->remove_index + 1) % buffer->capacity;
         buffer->count--;
 		pthread_mutex_unlock(&buffer->mutex);
-		// Atende o cliente sem manter o mutex da fila, para que outras threads possam usá-la.
         process_client(buffer->dc, &request);
-		// A vaga fica disponível quando a sessão termina. Avisa a thread principal.
         pthread_mutex_lock(&buffer->mutex);
-		// A vaga só fica disponível quando process_client() termina.
+		// A sessão terminou. Liberta a vaga e avisa a thread principal.
         buffer->occupied--;
         pthread_cond_signal(&buffer->can_produce);
         pthread_mutex_unlock(&buffer->mutex);
@@ -374,8 +372,7 @@ int main(int argc, char **argv){
     }
 	int register_fd = -1;
 	if (status == 0) {
-		// Mantém uma ponta de escrita aberta para continuar a aceitar ligações
-		// quando o último cliente fecha o FIFO de registo.
+		// Mantém uma ponta de escrita aberta para evitar EOF entre pedidos CONNECT
 		register_fd = open(register_fifo, O_RDWR);
 		if (register_fd == -1) {
 			perror("open");
@@ -410,6 +407,7 @@ int main(int argc, char **argv){
 	// Fecha a fila e acorda as workers para atenderem os pedidos pendentes antes de sair.
     pthread_mutex_lock(&buffer.mutex);
     buffer.closed = true;
+	// Acorda todas as workers à espera de pedidos para que verifiquem se a fila fechou.
     pthread_cond_broadcast(&buffer.can_consume);
     pthread_mutex_unlock(&buffer.mutex);
 
